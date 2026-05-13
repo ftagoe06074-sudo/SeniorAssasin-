@@ -1,0 +1,2624 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Senior Assassin</title>
+  <meta name="theme-color" content="#0a0a0a">
+
+  <!-- Tailwind via CDN (JIT) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- ES module resolution map: react + lucide-react via esm.sh -->
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.3.1",
+      "react/": "https://esm.sh/react@18.3.1/",
+      "react-dom": "https://esm.sh/react-dom@18.3.1?deps=react@18.3.1",
+      "react-dom/client": "https://esm.sh/react-dom@18.3.1/client?deps=react@18.3.1",
+      "lucide-react": "https://esm.sh/lucide-react@0.383.0?deps=react@18.3.1&external=react"
+    }
+  }
+  </script>
+
+  <!-- Babel standalone — compiles JSX in the browser -->
+  <script src="https://unpkg.com/@babel/standalone@7.24.5/babel.min.js"></script>
+
+  <style>
+    html, body { background: #0a0a0a; margin: 0; min-height: 100vh; -webkit-font-smoothing: antialiased; }
+    body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    #root { min-height: 100vh; }
+    #boot-msg { color: #a1a1aa; padding: 2rem; text-align: center; font-size: 14px; }
+  </style>
+</head>
+<body class="bg-zinc-950 text-white">
+  <div id="root"><div id="boot-msg">Loading Senior Assassin…</div></div>
+
+  <!-- Compiles as an ES module so importmap resolves React + lucide-react -->
+  <script type="text/babel" data-type="module" data-presets="react">
+    import React, { useState, useEffect } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import {
+      Target, Crosshair, Trophy, Skull, Camera, Video, Users, DollarSign,
+      Check, X, AlertCircle, Copy, ArrowLeft, Plus, Shield, Vote, Calendar,
+      Clock, Award, Upload, Eye, LogOut, Sparkles, Zap, ChevronRight,
+      UserCheck, RefreshCw, Flame, GraduationCap, CreditCard, Smartphone,
+      BookOpen, Home, Church, Briefcase, Bus, School, Play, Film
+    } from 'lucide-react';
+
+    // === LOCAL STORAGE ADAPTER ===
+    // Mirrors the Claude artifact storage API but persists to the browser's
+    // localStorage. The `shared` parameter is accepted for compatibility but
+    // ignored — everything is local to this browser.
+    window.storage = {
+      async get(key) {
+        const v = localStorage.getItem(key);
+        if (v === null) return null;
+        return { key, value: v };
+      },
+      async set(key, value) {
+        localStorage.setItem(key, value);
+        return { key, value };
+      },
+      async delete(key) {
+        localStorage.removeItem(key);
+        return { key, deleted: true };
+      },
+      async list(prefix) {
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!prefix || (k && k.startsWith(prefix))) keys.push(k);
+        }
+        return { keys, prefix };
+      }
+    };
+
+    // === APP CODE BELOW ===
+
+const FEE_PERCENT = 0.05;
+const SCHOOL_KEY = (code) => `sa_school:${code}`;
+const SESSION_KEY = 'sa_session_v1';
+
+const generateCode = () => {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+};
+const newId = () => Math.random().toString(36).slice(2, 10);
+const shuffle = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+const fmt = (n) => `$${Number(n).toFixed(2)}`;
+
+// Extract a JPEG thumbnail from the first half-second of a video file
+const extractVideoThumbnail = (file) => {
+  return new Promise((resolve) => {
+    try {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+      const url = URL.createObjectURL(file);
+      const cleanup = () => { try { URL.revokeObjectURL(url); } catch {} };
+      video.onloadeddata = () => {
+        const seekTo = Math.min(0.5, (video.duration || 1) / 2);
+        try { video.currentTime = seekTo; } catch { resolve(null); cleanup(); }
+      };
+      video.onseeked = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          const maxDim = 600;
+          let w = video.videoWidth || 600;
+          let h = video.videoHeight || 400;
+          if (w > h && w > maxDim) { h = h * maxDim / w; w = maxDim; }
+          else if (h > maxDim) { w = w * maxDim / h; h = maxDim; }
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.6));
+        } catch { resolve(null); }
+        cleanup();
+      };
+      video.onerror = () => { resolve(null); cleanup(); };
+      video.src = url;
+    } catch { resolve(null); }
+  });
+};
+const timeAgo = (ts) => {
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+};
+
+// Build a target chain: each player gets the next one in shuffled order
+const assignTargets = (players) => {
+  const alive = players.filter(p => p.status === 'alive');
+  if (alive.length < 2) return players;
+  const order = shuffle(alive);
+  const targetMap = {};
+  order.forEach((p, i) => {
+    targetMap[p.id] = order[(i + 1) % order.length].id;
+  });
+  return players.map(p => p.status === 'alive'
+    ? { ...p, targetId: targetMap[p.id] }
+    : { ...p, targetId: null }
+  );
+};
+
+// Same idea but for teams
+const assignTeamTargets = (teams) => {
+  const alive = teams.filter(t => t.status === 'alive');
+  if (alive.length < 2) return teams;
+  const order = shuffle(alive);
+  const targetMap = {};
+  order.forEach((t, i) => {
+    targetMap[t.id] = order[(i + 1) % order.length].id;
+  });
+  return teams.map(t => t.status === 'alive'
+    ? { ...t, targetTeamId: targetMap[t.id] }
+    : { ...t, targetTeamId: null }
+  );
+};
+
+const TEAM_COLORS = [
+  { id: 'red',    name: 'Crimson',  bg: 'bg-red-500',    bgSoft: 'bg-red-500/20',    text: 'text-red-300',    border: 'border-red-500',    grad: 'from-red-500 to-red-700' },
+  { id: 'blue',   name: 'Azure',    bg: 'bg-blue-500',   bgSoft: 'bg-blue-500/20',   text: 'text-blue-300',   border: 'border-blue-500',   grad: 'from-blue-500 to-blue-700' },
+  { id: 'green',  name: 'Forest',   bg: 'bg-green-500',  bgSoft: 'bg-green-500/20',  text: 'text-green-300',  border: 'border-green-500',  grad: 'from-green-500 to-green-700' },
+  { id: 'purple', name: 'Royal',    bg: 'bg-purple-500', bgSoft: 'bg-purple-500/20', text: 'text-purple-300', border: 'border-purple-500', grad: 'from-purple-500 to-purple-700' },
+  { id: 'orange', name: 'Ember',    bg: 'bg-orange-500', bgSoft: 'bg-orange-500/20', text: 'text-orange-300', border: 'border-orange-500', grad: 'from-orange-500 to-orange-700' },
+  { id: 'pink',   name: 'Fuchsia',  bg: 'bg-pink-500',   bgSoft: 'bg-pink-500/20',   text: 'text-pink-300',   border: 'border-pink-500',   grad: 'from-pink-500 to-pink-700' },
+  { id: 'cyan',   name: 'Cyan',     bg: 'bg-cyan-500',   bgSoft: 'bg-cyan-500/20',   text: 'text-cyan-300',   border: 'border-cyan-500',   grad: 'from-cyan-500 to-cyan-700' },
+  { id: 'amber',  name: 'Gold',     bg: 'bg-amber-500',  bgSoft: 'bg-amber-500/20',  text: 'text-amber-300',  border: 'border-amber-500',  grad: 'from-amber-500 to-amber-700' },
+];
+const getTeamColor = (id) => TEAM_COLORS.find(c => c.id === id) || TEAM_COLORS[0];
+const getTeamForPlayer = (school, playerId) => school?.teams?.find(t => t.memberIds.includes(playerId)) || null;
+const isTeamMode = (school) => school?.gameMode === 'team';
+
+function SeniorAssassinApp() {
+  const [view, setView] = useState('landing');
+  const [school, setSchool] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState(null);
+  const [showSwitcher, setShowSwitcher] = useState(false);
+
+  // form scratch space
+  const [form, setForm] = useState({});
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const session = await window.storage.get(SESSION_KEY);
+        if (session) {
+          const { schoolCode, userId } = JSON.parse(session.value);
+          const r = await window.storage.get(SCHOOL_KEY(schoolCode), true);
+          if (r) {
+            const s = JSON.parse(r.value);
+            const u = s.players.find(p => p.id === userId);
+            if (u) {
+              setSchool(s);
+              setCurrentUser(u);
+              setView(s.gameStatus === 'lobby' ? 'lobby' : s.gameStatus === 'ended' ? 'gameover' : 'dashboard');
+            }
+          }
+        }
+      } catch (e) {}
+      setLoading(false);
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (toast) {
+      const t = setTimeout(() => setToast(null), 3000);
+      return () => clearTimeout(t);
+    }
+  }, [toast]);
+
+  const showToast = (message, type = 'success') => setToast({ message, type });
+
+  const persistSchool = async (s) => {
+    try {
+      await window.storage.set(SCHOOL_KEY(s.code), JSON.stringify(s), true);
+      setSchool(s);
+      if (currentUser) {
+        const u = s.players.find(p => p.id === currentUser.id);
+        if (u) setCurrentUser(u);
+      }
+      return true;
+    } catch (e) {
+      showToast('Save failed', 'error');
+      return false;
+    }
+  };
+
+  const loadSchoolByCode = async (code) => {
+    try {
+      const r = await window.storage.get(SCHOOL_KEY(code.toUpperCase()), true);
+      return r ? JSON.parse(r.value) : null;
+    } catch { return null; }
+  };
+
+  const setSession = async (schoolCode, userId) => {
+    try { await window.storage.set(SESSION_KEY, JSON.stringify({ schoolCode, userId })); } catch {}
+  };
+
+  const logout = async () => {
+    try { await window.storage.delete(SESSION_KEY); } catch {}
+    setSchool(null);
+    setCurrentUser(null);
+    setForm({});
+    setView('landing');
+  };
+
+  // ============ ACTIONS ============
+
+  const createSchool = async ({ schoolName, adminName, adminEmail, entryFee, paymentMethod, paymentHandle, gameMode, teamSize }) => {
+    const code = generateCode();
+    const adminId = newId();
+    const mode = gameMode === 'team' ? 'team' : 'solo';
+    const s = {
+      code,
+      name: schoolName,
+      adminId,
+      entryFee: Number(entryFee),
+      gameMode: mode,
+      teamSize: mode === 'team' ? (Number(teamSize) || 5) : null,
+      teams: [],
+      gameStatus: 'lobby',
+      currentWeek: 0,
+      weekStartedAt: null,
+      winnerId: null,
+      winnerType: null, // 'player' | 'team'
+      players: [{
+        id: adminId,
+        name: adminName,
+        email: adminEmail,
+        paymentMethod,
+        paymentHandle,
+        paid: true,
+        isAdmin: true,
+        teamId: null,
+        targetId: null,
+        status: 'alive',
+        joinedAt: Date.now(),
+      }],
+      eliminations: [],
+      votes: [],
+      rules: DEFAULT_RULES,
+      createdAt: Date.now(),
+    };
+    if (await persistSchool(s)) {
+      setCurrentUser(s.players[0]);
+      await setSession(code, adminId);
+      setView('school-created');
+    }
+  };
+
+  const joinSchool = async ({ name, email, paymentMethod, paymentHandle }) => {
+    if (!school) return;
+    if (school.players.some(p => p.email.toLowerCase() === email.toLowerCase())) {
+      showToast('This email already joined', 'error');
+      return;
+    }
+    if (school.gameStatus !== 'lobby') {
+      showToast('Game already started — registration closed', 'error');
+      return;
+    }
+    const userId = newId();
+    const newPlayer = {
+      id: userId,
+      name,
+      email,
+      paymentMethod,
+      paymentHandle,
+      paid: true,
+      isAdmin: false,
+      teamId: null,
+      targetId: null,
+      status: 'alive',
+      joinedAt: Date.now(),
+    };
+    const updated = { ...school, players: [...school.players, newPlayer] };
+    if (await persistSchool(updated)) {
+      setCurrentUser(newPlayer);
+      await setSession(school.code, userId);
+      setView(isTeamMode(updated) ? 'team-select' : 'lobby');
+      showToast(`Welcome, ${name}!`);
+    }
+  };
+
+  const startGame = async () => {
+    if (!school) return;
+    if (isTeamMode(school)) {
+      const validTeams = school.teams.filter(t => t.memberIds.length > 0);
+      if (validTeams.length < 2) {
+        showToast('Need at least 2 teams to start', 'error');
+        return;
+      }
+      const unassigned = school.players.filter(p => !p.teamId);
+      if (unassigned.length > 0) {
+        showToast(`${unassigned.length} player${unassigned.length === 1 ? '' : 's'} not on a team yet`, 'error');
+        return;
+      }
+      const teams = assignTeamTargets(validTeams);
+      const updated = { ...school, teams, gameStatus: 'active', currentWeek: 1, weekStartedAt: Date.now() };
+      if (await persistSchool(updated)) {
+        setView('dashboard');
+        showToast('Game on! Target teams assigned.');
+      }
+      return;
+    }
+    // Solo mode
+    if (school.players.length < 3) {
+      showToast('Need at least 3 players to start', 'error');
+      return;
+    }
+    const players = assignTargets(school.players);
+    const updated = { ...school, players, gameStatus: 'active', currentWeek: 1, weekStartedAt: Date.now() };
+    if (await persistSchool(updated)) {
+      setView('dashboard');
+      showToast('Game on! Targets assigned.');
+    }
+  };
+
+  const advanceWeek = async () => {
+    if (!school) return;
+    if (isTeamMode(school)) {
+      const aliveTeams = school.teams.filter(t => t.status === 'alive');
+      if (aliveTeams.length <= 1) {
+        await endGame();
+        return;
+      }
+      const teams = assignTeamTargets(school.teams);
+      const updated = { ...school, teams, currentWeek: school.currentWeek + 1, weekStartedAt: Date.now() };
+      if (await persistSchool(updated)) showToast(`Week ${updated.currentWeek} — new target teams`);
+      return;
+    }
+    const alive = school.players.filter(p => p.status === 'alive');
+    if (alive.length <= 1) {
+      await endGame();
+      return;
+    }
+    const players = assignTargets(school.players);
+    const updated = { ...school, players, currentWeek: school.currentWeek + 1, weekStartedAt: Date.now() };
+    if (await persistSchool(updated)) showToast(`Week ${updated.currentWeek} — new targets locked in`);
+  };
+
+  const endGame = async () => {
+    if (!school) return;
+    const alive = school.players.filter(p => p.status === 'alive');
+    if (alive.length !== 1) {
+      showToast('Game can only end when 1 player remains', 'error');
+      return;
+    }
+    const winner = alive[0];
+    const players = school.players.map(p => p.id === winner.id ? { ...p, status: 'winner' } : p);
+    const updated = { ...school, players, gameStatus: 'ended', winnerId: winner.id };
+    if (await persistSchool(updated)) {
+      setView('gameover');
+      showToast(`${winner.name} wins!`);
+    }
+  };
+
+  const submitElimination = async ({ targetId, photoPreview, photoName, videoName, videoThumbnail, description }) => {
+    if (!school || !currentUser) return;
+    const chosenTargetId = targetId || currentUser.targetId;
+    if (!chosenTargetId) {
+      showToast('No target selected', 'error');
+      return;
+    }
+    const elim = {
+      id: newId(),
+      hunterId: currentUser.id,
+      targetId: chosenTargetId,
+      week: school.currentWeek,
+      photoPreview,
+      videoThumbnail,
+      photoName,
+      videoName,
+      description,
+      reactions: {},
+      status: 'pending',
+      submittedAt: Date.now(),
+    };
+    const updated = { ...school, eliminations: [...school.eliminations, elim] };
+    if (await persistSchool(updated)) {
+      setView('dashboard');
+      showToast('Submitted! Waiting on your target to confirm.');
+    }
+  };
+
+  // Shared resolution logic when a tag is approved (via direct confirm OR successful dispute vote)
+  // Returns an updated school object. Handles both solo and team modes, including winner detection.
+  const resolveApprovedTag = (s, elimId) => {
+    const elim = s.eliminations.find(e => e.id === elimId);
+    if (!elim) return s;
+    const eliminations = s.eliminations.map(e => e.id === elimId ? { ...e, status: 'approved', resolvedAt: Date.now() } : e);
+
+    if (isTeamMode(s)) {
+      // Mark the tagged player eliminated
+      let players = s.players.map(p => p.id === elim.targetId
+        ? { ...p, status: 'eliminated', eliminatedAt: Date.now(), eliminatedBy: elim.hunterId, targetId: null }
+        : p
+      );
+      const targetPlayer = s.players.find(p => p.id === elim.targetId);
+      const hunterPlayer = s.players.find(p => p.id === elim.hunterId);
+      const targetTeam = s.teams.find(t => t.id === targetPlayer?.teamId);
+      const hunterTeam = s.teams.find(t => t.id === hunterPlayer?.teamId);
+
+      // Did this wipe out the target team?
+      const remainingAlive = players.filter(p => p.teamId === targetTeam?.id && p.status === 'alive');
+      let teams = s.teams;
+      if (targetTeam && remainingAlive.length === 0) {
+        const inheritedTargetId = targetTeam.targetTeamId;
+        teams = s.teams.map(t => {
+          if (t.id === targetTeam.id) return { ...t, status: 'eliminated', eliminatedAt: Date.now(), targetTeamId: null };
+          if (t.id === hunterTeam?.id) return { ...t, targetTeamId: inheritedTargetId };
+          return t;
+        });
+      }
+
+      let updated = { ...s, players, teams, eliminations };
+
+      // Winner check (only one team alive)
+      const aliveTeams = teams.filter(t => t.status === 'alive');
+      if (aliveTeams.length === 1) {
+        const winTeamId = aliveTeams[0].id;
+        updated.players = updated.players.map(p => p.teamId === winTeamId && p.status === 'alive' ? { ...p, status: 'winner' } : p);
+        updated.gameStatus = 'ended';
+        updated.winnerId = winTeamId;
+        updated.winnerType = 'team';
+      }
+      return updated;
+    }
+
+    // Solo mode
+    const players = s.players.map(p => p.id === elim.targetId
+      ? { ...p, status: 'eliminated', eliminatedAt: Date.now(), eliminatedBy: elim.hunterId, targetId: null }
+      : p
+    );
+    const oldTarget = s.players.find(p => p.id === elim.targetId);
+    const updatedPlayers = players.map(p => p.id === elim.hunterId
+      ? { ...p, targetId: oldTarget?.targetId || null }
+      : p
+    );
+    let updated = { ...s, players: updatedPlayers, eliminations };
+    const alive = updatedPlayers.filter(p => p.status === 'alive');
+    if (alive.length === 1) {
+      updated = {
+        ...updated,
+        players: updatedPlayers.map(p => p.id === alive[0].id ? { ...p, status: 'winner' } : p),
+        gameStatus: 'ended',
+        winnerId: alive[0].id,
+        winnerType: 'player',
+      };
+    }
+    return updated;
+  };
+
+  const confirmElimination = async (elimId) => {
+    if (!school) return;
+    const updated = resolveApprovedTag(school, elimId);
+    if (await persistSchool(updated)) {
+      if (updated.gameStatus === 'ended') {
+        setView('gameover');
+        showToast('Game over!');
+      } else {
+        showToast('Confirmed. Good game.');
+      }
+    }
+  };
+
+  const disputeElimination = async (elimId) => {
+    if (!school) return;
+    const eliminations = school.eliminations.map(e => e.id === elimId ? { ...e, status: 'voting', disputedAt: Date.now() } : e);
+    const voteId = newId();
+    const elim = school.eliminations.find(e => e.id === elimId);
+    const vote = {
+      id: voteId,
+      eliminationId: elimId,
+      ballots: {}, // playerId -> 'valid' | 'invalid'
+      result: null,
+      openedAt: Date.now(),
+    };
+    const updated = { ...school, eliminations, votes: [...school.votes, vote] };
+    if (await persistSchool(updated)) showToast('Dispute opened — players are voting.');
+  };
+
+  const castVote = async (voteId, ballot) => {
+    if (!school || !currentUser) return;
+    const votes = school.votes.map(v => {
+      if (v.id !== voteId) return v;
+      return { ...v, ballots: { ...v.ballots, [currentUser.id]: ballot } };
+    });
+    let updated = { ...school, votes };
+
+    const vote = votes.find(v => v.id === voteId);
+    const elim = school.eliminations.find(e => e.id === vote.eliminationId);
+    const eligible = school.players.filter(p =>
+      p.status === 'alive' && p.id !== elim.hunterId && p.id !== elim.targetId
+    );
+    const ballotCount = Object.keys(vote.ballots).length;
+    if (eligible.length === 0 || ballotCount >= eligible.length) {
+      const validCount = Object.values(vote.ballots).filter(b => b === 'valid').length;
+      const invalidCount = Object.values(vote.ballots).filter(b => b === 'invalid').length;
+      const result = validCount > invalidCount ? 'valid' : 'invalid'; // tie = invalid (benefit of the doubt)
+      updated.votes = updated.votes.map(v => v.id === voteId ? { ...v, result, closedAt: Date.now() } : v);
+      if (result === 'valid') {
+        updated = resolveApprovedTag(updated, elim.id);
+      } else {
+        updated.eliminations = updated.eliminations.map(e => e.id === elim.id ? { ...e, status: 'overturned' } : e);
+      }
+    }
+    await persistSchool(updated);
+    showToast('Vote recorded');
+  };
+
+  const switchUser = async (userId) => {
+    if (!school) return;
+    const u = school.players.find(p => p.id === userId);
+    if (u) {
+      setCurrentUser(u);
+      await setSession(school.code, userId);
+      setView(school.gameStatus === 'lobby' ? 'lobby' : school.gameStatus === 'ended' ? 'gameover' : 'dashboard');
+      setShowSwitcher(false);
+    }
+  };
+
+  const updateRules = async (newRules) => {
+    if (!school || !currentUser?.isAdmin) return;
+    const updated = { ...school, rules: newRules };
+    if (await persistSchool(updated)) {
+      showToast('Rules updated for everyone');
+      setView('rules');
+    }
+  };
+
+  const reactToElimination = async (elimId, emoji) => {
+    if (!school || !currentUser) return;
+    const eliminations = school.eliminations.map(e => {
+      if (e.id !== elimId) return e;
+      const reactions = { ...(e.reactions || {}) };
+      if (reactions[currentUser.id] === emoji) delete reactions[currentUser.id];
+      else reactions[currentUser.id] = emoji;
+      return { ...e, reactions };
+    });
+    await persistSchool({ ...school, eliminations });
+  };
+
+  const createTeam = async ({ name, color }) => {
+    if (!school || !currentUser) return;
+    if (school.gameStatus !== 'lobby') {
+      showToast('Game already started', 'error');
+      return;
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      showToast('Team needs a name', 'error');
+      return;
+    }
+    if (school.teams.some(t => t.name.toLowerCase() === trimmed.toLowerCase())) {
+      showToast('A team with that name exists', 'error');
+      return;
+    }
+    // Remove current player from any existing team
+    const cleanedTeams = school.teams
+      .map(t => ({ ...t, memberIds: t.memberIds.filter(id => id !== currentUser.id) }))
+      .filter(t => t.memberIds.length > 0); // drop empty teams
+    const team = {
+      id: newId(),
+      name: trimmed,
+      color,
+      memberIds: [currentUser.id],
+      targetTeamId: null,
+      status: 'alive',
+      eliminatedAt: null,
+    };
+    const players = school.players.map(p => p.id === currentUser.id ? { ...p, teamId: team.id } : p);
+    const updated = { ...school, teams: [...cleanedTeams, team], players };
+    if (await persistSchool(updated)) {
+      setView('lobby');
+      showToast(`Team ${trimmed} created`);
+    }
+  };
+
+  const joinTeam = async (teamId) => {
+    if (!school || !currentUser) return;
+    if (school.gameStatus !== 'lobby') {
+      showToast('Game already started', 'error');
+      return;
+    }
+    const target = school.teams.find(t => t.id === teamId);
+    if (!target) return;
+    if (target.memberIds.length >= school.teamSize) {
+      showToast('Team is full', 'error');
+      return;
+    }
+    if (target.memberIds.includes(currentUser.id)) {
+      setView('lobby');
+      return;
+    }
+    // Remove from any existing team, add to new team, drop empty teams
+    const cleanedTeams = school.teams.map(t => {
+      if (t.id === teamId) return { ...t, memberIds: [...t.memberIds.filter(id => id !== currentUser.id), currentUser.id] };
+      return { ...t, memberIds: t.memberIds.filter(id => id !== currentUser.id) };
+    }).filter(t => t.memberIds.length > 0);
+    const players = school.players.map(p => p.id === currentUser.id ? { ...p, teamId } : p);
+    const updated = { ...school, teams: cleanedTeams, players };
+    if (await persistSchool(updated)) {
+      setView('lobby');
+      showToast(`Joined ${target.name}`);
+    }
+  };
+
+  const leaveTeam = async () => {
+    if (!school || !currentUser) return;
+    if (school.gameStatus !== 'lobby') {
+      showToast('Game already started', 'error');
+      return;
+    }
+    const teams = school.teams
+      .map(t => ({ ...t, memberIds: t.memberIds.filter(id => id !== currentUser.id) }))
+      .filter(t => t.memberIds.length > 0);
+    const players = school.players.map(p => p.id === currentUser.id ? { ...p, teamId: null } : p);
+    const updated = { ...school, teams, players };
+    if (await persistSchool(updated)) showToast('Left team');
+  };
+
+  // ============ RENDER ============
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
+        <div className="animate-pulse text-red-500"><Crosshair size={48} /></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-zinc-950 via-zinc-900 to-red-950/30 text-white">
+      {/* Toast */}
+      {toast && (
+        <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-2xl border ${toast.type === 'error' ? 'bg-red-950 border-red-700 text-red-100' : 'bg-zinc-900 border-zinc-700 text-white'}`}>
+          {toast.message}
+        </div>
+      )}
+
+      {/* Header (when logged in) */}
+      {currentUser && school && (
+        <header className="sticky top-0 z-40 bg-zinc-950/90 backdrop-blur border-b border-zinc-800">
+          <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Crosshair className="text-red-500" size={22} />
+              <div>
+                <div className="font-bold text-sm">{school.name}</div>
+                <div className="text-xs text-zinc-400">Code: <span className="font-mono">{school.code}</span></div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setShowSwitcher(true)}
+                className="text-xs bg-zinc-800 hover:bg-zinc-700 px-2 py-1 rounded flex items-center gap-1"
+                title="Demo: switch player"
+              >
+                <UserCheck size={14} />
+                <span className="hidden sm:inline">{currentUser.name}</span>
+              </button>
+              <button onClick={logout} className="text-zinc-400 hover:text-white" title="Log out">
+                <LogOut size={16} />
+              </button>
+            </div>
+          </div>
+        </header>
+      )}
+
+      {/* User switcher modal (demo aid) */}
+      {showSwitcher && school && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setShowSwitcher(false)}>
+          <div className="bg-zinc-900 border border-zinc-700 rounded-xl p-4 max-w-sm w-full" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-bold">Switch Player (Demo)</h3>
+              <button onClick={() => setShowSwitcher(false)}><X size={18} /></button>
+            </div>
+            <p className="text-xs text-zinc-400 mb-3">In production each user has their own account. This lets you test the multi-player flow.</p>
+            <div className="space-y-1 max-h-80 overflow-y-auto">
+              {school.players.map(p => (
+                <button
+                  key={p.id}
+                  onClick={() => switchUser(p.id)}
+                  className={`w-full text-left px-3 py-2 rounded flex items-center justify-between text-sm ${currentUser?.id === p.id ? 'bg-red-900/40 border border-red-700' : 'bg-zinc-800 hover:bg-zinc-700'}`}
+                >
+                  <span className="flex items-center gap-2">
+                    {p.status === 'winner' && <Trophy size={14} className="text-yellow-400" />}
+                    {p.status === 'eliminated' && <Skull size={14} className="text-zinc-500" />}
+                    {p.status === 'alive' && <Target size={14} className="text-green-400" />}
+                    {p.name}
+                    {p.isAdmin && <Shield size={12} className="text-blue-400" />}
+                  </span>
+                  <span className="text-xs text-zinc-500">{p.status}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-5xl mx-auto px-4 py-6">
+        {view === 'landing' && <LandingView setView={setView} setForm={setForm} />}
+        {view === 'create-school' && <CreateSchoolView createSchool={createSchool} setView={setView} />}
+        {view === 'school-created' && <SchoolCreatedView school={school} setView={setView} showToast={showToast} />}
+        {view === 'join-code' && <JoinCodeView loadSchoolByCode={loadSchoolByCode} setSchool={setSchool} setView={setView} showToast={showToast} />}
+        {view === 'join-signup' && <JoinSignupView school={school} joinSchool={joinSchool} setView={setView} />}
+        {view === 'lobby' && <LobbyView school={school} currentUser={currentUser} startGame={startGame} setView={setView} />}
+        {view === 'team-select' && <TeamSelectView school={school} currentUser={currentUser} setView={setView} createTeam={createTeam} joinTeam={joinTeam} />}
+        {view === 'dashboard' && <DashboardView school={school} currentUser={currentUser} setView={setView} confirmElimination={confirmElimination} disputeElimination={disputeElimination} castVote={castVote} advanceWeek={advanceWeek} />}
+        {view === 'submit' && <SubmitView school={school} currentUser={currentUser} setView={setView} submitElimination={submitElimination} />}
+        {view === 'roster' && <RosterView school={school} currentUser={currentUser} setView={setView} />}
+        {view === 'feed' && <FeedView school={school} currentUser={currentUser} setView={setView} reactToElimination={reactToElimination} />}
+        {view === 'rules' && <RulesView setView={setView} school={school} currentUser={currentUser} />}
+        {view === 'edit-rules' && <EditRulesView setView={setView} school={school} updateRules={updateRules} />}
+        {view === 'gameover' && <GameOverView school={school} currentUser={currentUser} />}
+      </main>
+
+      <footer className="text-center text-xs text-zinc-600 py-6 px-4">
+        Demo mode — payments are simulated. Real Zelle/Venmo/debit integration requires a backend payment processor.
+      </footer>
+    </div>
+  );
+}
+
+// =================== VIEWS ===================
+
+function LandingView({ setView }) {
+  return (
+    <div className="pt-12 pb-8 text-center">
+      <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-gradient-to-br from-red-500 to-orange-600 mb-6 shadow-lg shadow-red-500/30">
+        <Crosshair className="text-white" size={44} />
+      </div>
+      <h1 className="text-5xl md:text-6xl font-black tracking-tight mb-3">
+        SENIOR<br /><span className="text-red-500">ASSASSIN</span>
+      </h1>
+      <p className="text-zinc-400 max-w-md mx-auto mb-10">
+        The classic senior tradition. Get your target. Submit proof. Last one standing takes the pool.
+      </p>
+
+      <div className="space-y-3 max-w-sm mx-auto">
+        <button
+          onClick={() => setView('create-school')}
+          className="w-full bg-gradient-to-r from-red-500 to-orange-500 hover:from-red-600 hover:to-orange-600 text-white font-bold py-4 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-red-500/20"
+        >
+          <GraduationCap size={20} /> Start a Pool for Your School
+        </button>
+        <button
+          onClick={() => setView('join-code')}
+          className="w-full bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-4 rounded-xl flex items-center justify-center gap-2 border border-zinc-700"
+        >
+          <Target size={20} /> Join With Access Code
+        </button>
+        <button
+          onClick={() => setView('rules')}
+          className="w-full text-zinc-400 hover:text-white text-sm py-2 flex items-center justify-center gap-1"
+        >
+          <BookOpen size={14} /> Read the Rules
+        </button>
+      </div>
+
+      <div className="mt-12 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto text-left">
+        {[
+          { icon: Calendar, title: 'Weekly Targets', body: 'New target every Sunday. You have Mon–Sat to make the tag.' },
+          { icon: Video, title: 'Photo + Video Proof', body: 'Upload media of the tag. Target confirms or disputes.' },
+          { icon: Vote, title: 'Player Votes Settle Disputes', body: 'When there\'s drama, the remaining players vote.' },
+        ].map(({ icon: Icon, title, body }, i) => (
+          <div key={i} className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
+            <Icon className="text-red-500 mb-2" size={20} />
+            <div className="font-bold text-sm mb-1">{title}</div>
+            <div className="text-xs text-zinc-400">{body}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CreateSchoolView({ createSchool, setView }) {
+  const [data, setData] = useState({
+    schoolName: '', adminName: '', adminEmail: '', entryFee: '10',
+    gameMode: 'solo', teamSize: '5',
+    paymentMethod: 'venmo', paymentHandle: ''
+  });
+  const update = (k, v) => setData(d => ({ ...d, [k]: v }));
+  const valid = data.schoolName && data.adminName && data.adminEmail && Number(data.entryFee) > 0 && data.paymentHandle;
+
+  return (
+    <div className="max-w-md mx-auto">
+      <button onClick={() => setView('landing')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+      <h2 className="text-2xl font-bold mb-1">Start a New Pool</h2>
+      <p className="text-zinc-400 text-sm mb-6">Generates an access code other students at your school can use to join.</p>
+
+      <div className="space-y-4">
+        <Field label="School Name">
+          <input value={data.schoolName} onChange={e => update('schoolName', e.target.value)} placeholder="Lincoln High School" className={inputCls} />
+        </Field>
+        <Field label="Your Name">
+          <input value={data.adminName} onChange={e => update('adminName', e.target.value)} placeholder="Jane Doe" className={inputCls} />
+        </Field>
+        <Field label="Your Email">
+          <input type="email" value={data.adminEmail} onChange={e => update('adminEmail', e.target.value)} placeholder="you@school.edu" className={inputCls} />
+        </Field>
+
+        <Field label="Game Mode" hint={data.gameMode === 'team' ? 'Players form teams. A team is out when every member is tagged.' : 'Every player for themselves. Last one standing wins.'}>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => update('gameMode', 'solo')}
+              className={`p-3 rounded-lg border text-left ${data.gameMode === 'solo' ? 'bg-red-500/20 border-red-500' : 'bg-zinc-900 border-zinc-700 hover:border-zinc-600'}`}
+            >
+              <Crosshair className={data.gameMode === 'solo' ? 'text-red-400' : 'text-zinc-500'} size={18} />
+              <div className="font-bold text-sm mt-1">Solo</div>
+              <div className="text-xs text-zinc-400">Classic 1v1 hunt</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => update('gameMode', 'team')}
+              className={`p-3 rounded-lg border text-left ${data.gameMode === 'team' ? 'bg-red-500/20 border-red-500' : 'bg-zinc-900 border-zinc-700 hover:border-zinc-600'}`}
+            >
+              <Users className={data.gameMode === 'team' ? 'text-red-400' : 'text-zinc-500'} size={18} />
+              <div className="font-bold text-sm mt-1">Teams</div>
+              <div className="text-xs text-zinc-400">Squads vs squads</div>
+            </button>
+          </div>
+        </Field>
+
+        {data.gameMode === 'team' && (
+          <Field label="Max Team Size" hint="Each team can have up to this many members. Default is 5.">
+            <input
+              type="number"
+              min="2"
+              max="10"
+              value={data.teamSize}
+              onChange={e => update('teamSize', e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+        )}
+
+        <Field label="Entry Fee (USD)" hint={`Platform takes ${(FEE_PERCENT * 100).toFixed(0)}% off the pool at payout.${data.gameMode === 'team' ? ' Prize splits among the winning team.' : ''}`}>
+          <input type="number" min="1" value={data.entryFee} onChange={e => update('entryFee', e.target.value)} className={inputCls} />
+        </Field>
+        <PaymentSection data={data} update={update} />
+        <button
+          disabled={!valid}
+          onClick={() => createSchool(data)}
+          className="w-full bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 text-white font-bold py-3 rounded-xl flex items-center justify-center gap-2"
+        >
+          Create Pool & Pay {fmt(Number(data.entryFee || 0))} <ChevronRight size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SchoolCreatedView({ school, setView, showToast }) {
+  const copy = () => {
+    navigator.clipboard?.writeText(school.code);
+    showToast('Code copied');
+  };
+  return (
+    <div className="max-w-md mx-auto text-center pt-8">
+      <div className="inline-flex w-16 h-16 rounded-full bg-green-500/20 items-center justify-center mb-4">
+        <Check className="text-green-400" size={32} />
+      </div>
+      <h2 className="text-3xl font-bold mb-2">You're in.</h2>
+      <p className="text-zinc-400 mb-8">Share this access code with seniors at {school.name}. They use it to join the pool.</p>
+
+      <div className="bg-zinc-900 border-2 border-dashed border-red-500/50 rounded-2xl p-8 mb-6">
+        <div className="text-xs uppercase tracking-wider text-zinc-500 mb-2">Access Code</div>
+        <div className="text-5xl font-mono font-black tracking-wider text-red-500 mb-4">{school.code}</div>
+        <button onClick={copy} className="text-sm bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg inline-flex items-center gap-2">
+          <Copy size={14} /> Copy Code
+        </button>
+      </div>
+
+      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 text-left text-sm space-y-2 mb-6">
+        <div className="flex justify-between"><span className="text-zinc-400">Entry fee:</span><span className="font-bold">{fmt(school.entryFee)}</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">Platform fee:</span><span className="font-bold">{(FEE_PERCENT * 100).toFixed(0)}%</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">You as admin:</span><span className="font-bold">Paid ✓</span></div>
+      </div>
+
+      <button onClick={() => setView(isTeamMode(school) ? 'team-select' : 'lobby')} className="w-full bg-red-500 hover:bg-red-600 font-bold py-3 rounded-xl">
+        {isTeamMode(school) ? 'Pick Your Team' : 'Go to Lobby'}
+      </button>
+    </div>
+  );
+}
+
+function JoinCodeView({ loadSchoolByCode, setSchool, setView, showToast }) {
+  const [code, setCode] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  const check = async () => {
+    if (!code) return;
+    setChecking(true);
+    const s = await loadSchoolByCode(code);
+    setChecking(false);
+    if (!s) {
+      showToast('No pool found with that code', 'error');
+      return;
+    }
+    if (s.gameStatus !== 'lobby') {
+      showToast('That pool has already started', 'error');
+      return;
+    }
+    setSchool(s);
+    setView('join-signup');
+  };
+
+  return (
+    <div className="max-w-md mx-auto">
+      <button onClick={() => setView('landing')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+      <h2 className="text-2xl font-bold mb-1">Join Your School's Pool</h2>
+      <p className="text-zinc-400 text-sm mb-6">Enter the 6-character code from whoever started the pool at your school.</p>
+
+      <input
+        value={code}
+        onChange={e => setCode(e.target.value.toUpperCase())}
+        placeholder="ABC123"
+        maxLength={6}
+        className="w-full bg-zinc-900 border-2 border-zinc-700 rounded-xl px-4 py-6 text-center text-3xl font-mono font-bold tracking-widest focus:border-red-500 outline-none"
+      />
+      <button
+        disabled={code.length !== 6 || checking}
+        onClick={check}
+        className="w-full mt-4 bg-red-500 hover:bg-red-600 disabled:bg-zinc-700 font-bold py-3 rounded-xl"
+      >
+        {checking ? 'Checking…' : 'Continue'}
+      </button>
+    </div>
+  );
+}
+
+function JoinSignupView({ school, joinSchool, setView }) {
+  const [data, setData] = useState({ name: '', email: '', paymentMethod: 'venmo', paymentHandle: '' });
+  const update = (k, v) => setData(d => ({ ...d, [k]: v }));
+  const valid = data.name && data.email && data.paymentHandle;
+
+  return (
+    <div className="max-w-md mx-auto">
+      <button onClick={() => setView('join-code')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+      <div className="bg-red-900/30 border border-red-700/50 rounded-xl px-4 py-3 mb-6">
+        <div className="text-xs text-red-300">Joining</div>
+        <div className="font-bold">{school.name}</div>
+        <div className="text-xs text-zinc-400 mt-1">Entry: {fmt(school.entryFee)} • {school.players.length} player{school.players.length === 1 ? '' : 's'} so far</div>
+      </div>
+
+      <div className="space-y-4">
+        <Field label="Your Name"><input value={data.name} onChange={e => update('name', e.target.value)} placeholder="First Last" className={inputCls} /></Field>
+        <Field label="Email"><input type="email" value={data.email} onChange={e => update('email', e.target.value)} placeholder="you@school.edu" className={inputCls} /></Field>
+        <PaymentSection data={data} update={update} entryFee={school.entryFee} />
+        <button disabled={!valid} onClick={() => joinSchool(data)} className="w-full bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 font-bold py-3 rounded-xl flex items-center justify-center gap-2">
+          Pay {fmt(school.entryFee)} & Join Pool <ChevronRight size={18} />
+        </button>
+        <p className="text-xs text-zinc-500 text-center">Your payment info is how you'll receive the prize if you win. The pool holds funds; payout is automatic to the winner's account.</p>
+      </div>
+    </div>
+  );
+}
+
+function LobbyView({ school, currentUser, startGame, setView }) {
+  const teamMode = isTeamMode(school);
+  const total = school.players.length * school.entryFee;
+  const fee = total * FEE_PERCENT;
+  const payout = total - fee;
+  const myTeam = teamMode ? getTeamForPlayer(school, currentUser?.id) : null;
+  const unassigned = school.players.filter(p => !p.teamId);
+
+  return (
+    <div>
+      <div className="text-center mb-6">
+        <div className="inline-flex items-center gap-2 bg-yellow-500/10 border border-yellow-500/30 text-yellow-300 px-3 py-1 rounded-full text-xs font-bold mb-3">
+          <Clock size={12} /> Lobby — game hasn't started
+        </div>
+        <h2 className="text-3xl font-bold">{school.name}</h2>
+        <p className="text-zinc-400">
+          {teamMode ? `Teams of up to ${school.teamSize}. Waiting for admin to start the hunt.` : 'Waiting for the admin to start the hunt.'}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3 mb-6">
+        <Stat label={teamMode ? 'Players' : 'Players'} value={school.players.length} icon={Users} />
+        <Stat label="Pool" value={fmt(total)} icon={DollarSign} />
+        <Stat label="Payout" value={fmt(payout)} icon={Trophy} hint={teamMode ? 'split among winning team' : `after ${(FEE_PERCENT * 100).toFixed(0)}% fee`} />
+      </div>
+
+      {/* Team-mode: prompt to pick team if not on one */}
+      {teamMode && !myTeam && (
+        <div className="bg-red-900/30 border border-red-700/50 rounded-xl p-4 mb-6 flex items-center justify-between">
+          <div>
+            <div className="font-bold text-red-200">You need a team</div>
+            <div className="text-xs text-zinc-300">Pick an existing squad or create your own.</div>
+          </div>
+          <button onClick={() => setView('team-select')} className="bg-red-500 hover:bg-red-600 font-bold px-3 py-2 rounded-lg text-sm">Pick Team</button>
+        </div>
+      )}
+
+      {/* Team mode: show teams */}
+      {teamMode ? (
+        <div className="mb-6">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold">Teams ({school.teams.length})</h3>
+            <button onClick={() => setView('team-select')} className="text-xs text-red-400 hover:text-red-300 font-bold">
+              {myTeam ? 'Change team' : 'Pick team'}
+            </button>
+          </div>
+          <div className="space-y-3">
+            {school.teams.length === 0 && (
+              <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-6 text-center text-sm text-zinc-500">
+                No teams yet. Be the first to start one.
+              </div>
+            )}
+            {school.teams.map(team => {
+              const color = getTeamColor(team.color);
+              const members = team.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean);
+              const isMine = team.id === myTeam?.id;
+              return (
+                <div key={team.id} className={`bg-zinc-900 border-2 rounded-xl p-4 ${isMine ? color.border : 'border-zinc-800'}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className={`w-9 h-9 rounded-lg ${color.bg} flex items-center justify-center font-black text-white flex-shrink-0`}>
+                        {team.name[0]}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{team.name} {isMine && <span className="text-xs text-red-400">(yours)</span>}</div>
+                        <div className="text-xs text-zinc-500">{members.length}/{school.teamSize} members</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {members.map(m => (
+                      <span key={m.id} className="text-xs bg-zinc-800 px-2 py-0.5 rounded">{m.name}{m.isAdmin && ' ★'}</span>
+                    ))}
+                    {Array.from({ length: school.teamSize - members.length }).map((_, i) => (
+                      <span key={`empty-${i}`} className="text-xs bg-zinc-900 border border-dashed border-zinc-800 text-zinc-700 px-2 py-0.5 rounded">empty</span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {unassigned.length > 0 && (
+            <div className="mt-4 bg-zinc-900/60 border border-zinc-800 rounded-xl p-3">
+              <div className="text-xs text-zinc-400 mb-2">Waiting for a team:</div>
+              <div className="flex flex-wrap gap-1.5">
+                {unassigned.map(p => (
+                  <span key={p.id} className="text-xs bg-yellow-500/10 text-yellow-300 px-2 py-0.5 rounded">{p.name}</span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl overflow-hidden mb-6">
+          <div className="px-4 py-3 border-b border-zinc-800 font-bold text-sm flex items-center justify-between">
+            <span>Players In</span>
+            <span className="text-xs text-zinc-500 font-mono">Code: {school.code}</span>
+          </div>
+          <div className="divide-y divide-zinc-800">
+            {school.players.map(p => (
+              <div key={p.id} className="px-4 py-3 flex items-center justify-between text-sm">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-red-500/30 to-orange-500/30 flex items-center justify-center text-xs font-bold">{p.name[0]}</div>
+                  <span>{p.name}</span>
+                  {p.isAdmin && <Shield size={12} className="text-blue-400" />}
+                </div>
+                <span className="text-xs text-zinc-500">{p.paymentMethod} ✓</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {currentUser?.isAdmin && (
+        <div className="bg-blue-900/20 border border-blue-700/50 rounded-xl p-4">
+          <div className="flex items-center gap-2 mb-3 text-blue-300 font-bold"><Shield size={16} /> Admin Controls</div>
+          <p className="text-sm text-zinc-300 mb-3">
+            {teamMode
+              ? 'Each Sunday, every team is assigned a target team. Eliminate all members to take them out.'
+              : 'Once everyone\'s in, start the game. Targets are randomly assigned. Re-rotation happens every Sunday.'}
+          </p>
+          <button
+            onClick={startGame}
+            disabled={teamMode ? school.teams.filter(t => t.memberIds.length > 0).length < 2 || unassigned.length > 0 : school.players.length < 3}
+            className="w-full bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 font-bold py-3 rounded-xl flex items-center justify-center gap-2"
+          >
+            <Flame size={18} /> Start the Hunt
+          </button>
+          {teamMode && school.teams.filter(t => t.memberIds.length > 0).length < 2 && (
+            <p className="text-xs text-zinc-500 text-center mt-2">Need at least 2 teams.</p>
+          )}
+          {teamMode && unassigned.length > 0 && (
+            <p className="text-xs text-zinc-500 text-center mt-2">{unassigned.length} player{unassigned.length === 1 ? '' : 's'} still need a team.</p>
+          )}
+          {!teamMode && school.players.length < 3 && (
+            <p className="text-xs text-zinc-500 text-center mt-2">Need at least 3 players.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TeamSelectView({ school, currentUser, setView, createTeam, joinTeam }) {
+  const myTeam = getTeamForPlayer(school, currentUser?.id);
+  const [creating, setCreating] = useState(false);
+  const [teamName, setTeamName] = useState('');
+  const usedColors = new Set(school.teams.map(t => t.color));
+  const [pickedColor, setPickedColor] = useState(() => (TEAM_COLORS.find(c => !usedColors.has(c.id)) || TEAM_COLORS[0]).id);
+
+  const submitCreate = () => {
+    createTeam({ name: teamName, color: pickedColor });
+    setCreating(false);
+    setTeamName('');
+  };
+
+  return (
+    <div className="max-w-2xl mx-auto">
+      <button onClick={() => setView('lobby')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm">
+        <ArrowLeft size={16} /> Back to lobby
+      </button>
+
+      <div className="mb-6">
+        <h2 className="text-3xl font-black mb-1">Pick Your Team</h2>
+        <p className="text-zinc-400 text-sm">Up to {school.teamSize} per team. A team is out when every member is tagged.</p>
+      </div>
+
+      {myTeam && (
+        <div className={`bg-zinc-900 border-2 ${getTeamColor(myTeam.color).border} rounded-xl p-4 mb-6`}>
+          <div className="text-xs uppercase tracking-wider text-zinc-500 font-bold mb-2">You're on</div>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className={`w-10 h-10 rounded-lg ${getTeamColor(myTeam.color).bg} flex items-center justify-center font-black text-white`}>
+                {myTeam.name[0]}
+              </div>
+              <div>
+                <div className="font-bold">{myTeam.name}</div>
+                <div className="text-xs text-zinc-500">{myTeam.memberIds.length}/{school.teamSize} members</div>
+              </div>
+            </div>
+            <button onClick={() => setView('lobby')} className="bg-green-600 hover:bg-green-700 font-bold px-3 py-2 rounded-lg text-sm">Done</button>
+          </div>
+        </div>
+      )}
+
+      {/* Existing teams */}
+      {school.teams.length > 0 && (
+        <div className="mb-6">
+          <h3 className="font-bold mb-3">Join a Team</h3>
+          <div className="space-y-2">
+            {school.teams.map(team => {
+              const color = getTeamColor(team.color);
+              const full = team.memberIds.length >= school.teamSize;
+              const isMine = team.id === myTeam?.id;
+              const members = team.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean);
+              return (
+                <div key={team.id} className={`bg-zinc-900 border rounded-xl p-3 ${isMine ? color.border : 'border-zinc-800'}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className={`w-9 h-9 rounded-lg ${color.bg} flex items-center justify-center font-black text-white flex-shrink-0`}>
+                        {team.name[0]}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{team.name}</div>
+                        <div className="text-xs text-zinc-500">{team.memberIds.length}/{school.teamSize}</div>
+                      </div>
+                    </div>
+                    {!isMine && !full && (
+                      <button onClick={() => joinTeam(team.id)} className="bg-red-500 hover:bg-red-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex-shrink-0">
+                        Join
+                      </button>
+                    )}
+                    {full && !isMine && (
+                      <span className="text-xs text-zinc-500 font-bold flex-shrink-0">Full</span>
+                    )}
+                    {isMine && (
+                      <span className={`text-xs ${color.text} font-bold flex-shrink-0`}>You</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {members.map(m => (
+                      <span key={m.id} className="text-xs bg-zinc-800 px-2 py-0.5 rounded">{m.name}</span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Create new team */}
+      <div>
+        <h3 className="font-bold mb-3">Or Start a New Squad</h3>
+        {creating ? (
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-3">
+            <Field label="Team Name">
+              <input
+                value={teamName}
+                onChange={e => setTeamName(e.target.value)}
+                placeholder="The Untouchables"
+                maxLength={30}
+                className={inputCls}
+                autoFocus
+              />
+            </Field>
+            <Field label="Color">
+              <div className="grid grid-cols-4 gap-2">
+                {TEAM_COLORS.map(c => {
+                  const taken = usedColors.has(c.id);
+                  const active = pickedColor === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      onClick={() => setPickedColor(c.id)}
+                      disabled={taken}
+                      className={`p-2 rounded-lg border flex items-center gap-2 text-xs font-bold ${active ? c.border + ' ' + c.bgSoft : 'border-zinc-700 bg-zinc-800 hover:bg-zinc-700'} disabled:opacity-30 disabled:cursor-not-allowed`}
+                    >
+                      <div className={`w-4 h-4 rounded-full ${c.bg}`} />
+                      <span>{c.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+            <div className="flex gap-2">
+              <button onClick={() => setCreating(false)} className="flex-1 bg-zinc-800 hover:bg-zinc-700 font-bold py-2 rounded-lg">Cancel</button>
+              <button
+                onClick={submitCreate}
+                disabled={!teamName.trim()}
+                className="flex-1 bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 font-bold py-2 rounded-lg"
+              >
+                Create Team
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            onClick={() => setCreating(true)}
+            className="w-full bg-zinc-900 border-2 border-dashed border-zinc-700 hover:border-red-500 rounded-xl py-4 font-bold flex items-center justify-center gap-2"
+          >
+            <Plus size={18} /> Create New Team
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DashboardView({ school, currentUser, setView, confirmElimination, disputeElimination, castVote, advanceWeek }) {
+  const teamMode = isTeamMode(school);
+  const myTeam = teamMode ? getTeamForPlayer(school, currentUser.id) : null;
+  const targetTeam = teamMode && myTeam?.targetTeamId ? school.teams.find(t => t.id === myTeam.targetTeamId) : null;
+  const targetTeamMembers = targetTeam ? targetTeam.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean) : [];
+  const aliveTargetMembers = targetTeamMembers.filter(p => p.status === 'alive');
+  const target = !teamMode && currentUser.targetId ? school.players.find(p => p.id === currentUser.targetId) : null;
+
+  const total = school.players.length * school.entryFee;
+  const fee = total * FEE_PERCENT;
+  const payout = total - fee;
+  const alive = school.players.filter(p => p.status === 'alive');
+  const aliveTeams = teamMode ? school.teams.filter(t => t.status === 'alive') : [];
+
+  // Things needing my attention:
+  const incomingElims = school.eliminations.filter(e => e.targetId === currentUser.id && e.status === 'pending');
+  const openVotes = school.votes.filter(v => {
+    if (v.result) return false;
+    const elim = school.eliminations.find(e => e.id === v.eliminationId);
+    if (!elim) return false;
+    if (elim.hunterId === currentUser.id || elim.targetId === currentUser.id) return false;
+    if (currentUser.status !== 'alive') return false;
+    return !v.ballots[currentUser.id];
+  });
+
+  if (currentUser.status === 'eliminated') {
+    return <EliminatedView school={school} currentUser={currentUser} setView={setView} openVotes={openVotes} castVote={castVote} />;
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Stats row */}
+      <div className="grid grid-cols-4 gap-2">
+        <Stat label="Week" value={school.currentWeek} icon={Calendar} small />
+        <Stat label={teamMode ? 'Teams' : 'Alive'} value={teamMode ? aliveTeams.length : alive.length} icon={Users} small />
+        <Stat label="Pool" value={fmt(total)} icon={DollarSign} small />
+        <Stat label="Payout" value={fmt(payout)} icon={Trophy} small />
+      </div>
+
+      {/* My team badge (team mode) */}
+      {teamMode && myTeam && (
+        <div className={`bg-zinc-900 border ${getTeamColor(myTeam.color).border} rounded-xl p-3 flex items-center justify-between`}>
+          <div className="flex items-center gap-2">
+            <div className={`w-8 h-8 rounded-lg ${getTeamColor(myTeam.color).bg} flex items-center justify-center font-black text-white text-sm`}>
+              {myTeam.name[0]}
+            </div>
+            <div>
+              <div className="font-bold text-sm">Your team: {myTeam.name}</div>
+              <div className="text-xs text-zinc-500">
+                {myTeam.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean)
+                  .filter(p => p.status === 'alive').length}/{myTeam.memberIds.length} still alive
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming elim review */}
+      {incomingElims.length > 0 && (
+        <div className="bg-yellow-900/20 border border-yellow-600/50 rounded-xl p-4">
+          <div className="flex items-center gap-2 font-bold text-yellow-300 mb-3"><AlertCircle size={18} /> You've been tagged — review</div>
+          {incomingElims.map(elim => {
+            const hunter = school.players.find(p => p.id === elim.hunterId);
+            return (
+              <div key={elim.id} className="bg-zinc-950/50 rounded-lg p-3 mb-2 last:mb-0">
+                <div className="text-sm mb-2"><span className="font-bold">{hunter?.name}</span> claims they got you {timeAgo(elim.submittedAt)}</div>
+                {elim.photoPreview && (
+                  <img src={elim.photoPreview} alt="proof" className="w-full max-h-48 object-cover rounded mb-2" />
+                )}
+                {elim.description && <div className="text-xs text-zinc-300 mb-2 italic">"{elim.description}"</div>}
+                <div className="text-xs text-zinc-500 mb-3">
+                  {elim.photoName && <>📷 {elim.photoName} </>}
+                  {elim.videoName && <>🎬 {elim.videoName}</>}
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => confirmElimination(elim.id)} className="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-2 rounded text-sm flex items-center justify-center gap-1"><Check size={14} /> Confirm Tag</button>
+                  <button onClick={() => disputeElimination(elim.id)} className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2 rounded text-sm flex items-center justify-center gap-1"><X size={14} /> Dispute</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Dispute votes */}
+      {openVotes.length > 0 && (
+        <div className="bg-purple-900/20 border border-purple-600/50 rounded-xl p-4">
+          <div className="flex items-center gap-2 font-bold text-purple-300 mb-3"><Vote size={18} /> Vote on disputes</div>
+          {openVotes.map(vote => {
+            const elim = school.eliminations.find(e => e.id === vote.eliminationId);
+            const hunter = school.players.find(p => p.id === elim.hunterId);
+            const target = school.players.find(p => p.id === elim.targetId);
+            return (
+              <div key={vote.id} className="bg-zinc-950/50 rounded-lg p-3 mb-2 last:mb-0">
+                <div className="text-sm mb-2"><span className="font-bold">{hunter?.name}</span> vs <span className="font-bold">{target?.name}</span> — was the tag valid?</div>
+                {elim.photoPreview && (
+                  <img src={elim.photoPreview} alt="proof" className="w-full max-h-40 object-cover rounded mb-2" />
+                )}
+                {elim.description && <div className="text-xs text-zinc-300 mb-2 italic">"{elim.description}"</div>}
+                <div className="flex gap-2">
+                  <button onClick={() => castVote(vote.id, 'valid')} className="flex-1 bg-green-700 hover:bg-green-600 font-bold py-2 rounded text-sm">Valid tag</button>
+                  <button onClick={() => castVote(vote.id, 'invalid')} className="flex-1 bg-zinc-700 hover:bg-zinc-600 font-bold py-2 rounded text-sm">Invalid</button>
+                </div>
+                <div className="text-xs text-zinc-500 mt-2">{Object.keys(vote.ballots).length} vote{Object.keys(vote.ballots).length === 1 ? '' : 's'} cast</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Target card */}
+      {teamMode ? (
+        <div className={`bg-gradient-to-br ${targetTeam ? 'from-red-950' : 'from-zinc-900'} via-zinc-900 to-zinc-900 border border-red-900/50 rounded-2xl p-6`}>
+          <div className="flex items-center gap-2 text-red-400 text-xs uppercase tracking-wider font-bold mb-4">
+            <Target size={14} /> Target Squad — Week {school.currentWeek}
+          </div>
+          {targetTeam ? (
+            <>
+              <div className="flex items-center gap-3 mb-4">
+                <div className={`w-16 h-16 rounded-2xl ${getTeamColor(targetTeam.color).bg} flex items-center justify-center text-3xl font-black text-white`}>
+                  {targetTeam.name[0]}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-2xl font-black truncate">{targetTeam.name}</div>
+                  <div className="text-sm text-zinc-400">
+                    <span className={aliveTargetMembers.length > 0 ? 'text-red-400 font-bold' : 'text-green-400 font-bold'}>
+                      {aliveTargetMembers.length}
+                    </span>
+                    /{targetTeamMembers.length} still alive
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1 mb-4">
+                {targetTeamMembers.map(m => (
+                  <div key={m.id} className={`flex items-center gap-2 text-sm px-3 py-2 rounded ${m.status === 'alive' ? 'bg-zinc-950/50' : 'bg-zinc-900/30 opacity-60'}`}>
+                    {m.status === 'alive' ? <Target size={14} className="text-red-400" /> : <Skull size={14} className="text-zinc-600" />}
+                    <span className={`flex-1 ${m.status !== 'alive' ? 'line-through text-zinc-500' : ''}`}>{m.name}</span>
+                    {m.status !== 'alive' && <span className="text-xs text-zinc-600">eliminated</span>}
+                  </div>
+                ))}
+              </div>
+              <div className="text-xs text-zinc-400 mb-4 flex items-center gap-1">
+                <Clock size={12} /> Eliminate every member by end of Saturday.
+              </div>
+              <button
+                onClick={() => setView('submit')}
+                disabled={aliveTargetMembers.length === 0}
+                className="w-full bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 hover:from-red-600 hover:to-orange-600 font-bold py-3 rounded-xl flex items-center justify-center gap-2"
+              >
+                <Camera size={18} /> Submit Proof of Tag
+              </button>
+            </>
+          ) : (
+            <div className="text-zinc-400 text-center py-6">No target team yet. Wait for the next rotation.</div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-gradient-to-br from-red-950 via-zinc-900 to-zinc-900 border border-red-900/50 rounded-2xl p-6">
+          <div className="flex items-center gap-2 text-red-400 text-xs uppercase tracking-wider font-bold mb-4">
+            <Target size={14} /> Your Target — Week {school.currentWeek}
+          </div>
+          {target ? (
+            <>
+              <div className="flex items-center gap-4 mb-4">
+                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-red-500 to-orange-600 flex items-center justify-center text-3xl font-black">
+                  {target.name[0]}
+                </div>
+                <div>
+                  <div className="text-3xl font-black">{target.name}</div>
+                  <div className="text-sm text-zinc-400">{target.email}</div>
+                </div>
+              </div>
+              <div className="text-xs text-zinc-400 mb-4 flex items-center gap-1">
+                <Clock size={12} /> You have until Saturday end-of-day to make the tag.
+              </div>
+              <button
+                onClick={() => setView('submit')}
+                className="w-full bg-gradient-to-r from-red-500 to-orange-500 hover:from-red-600 hover:to-orange-600 font-bold py-3 rounded-xl flex items-center justify-center gap-2"
+              >
+                <Camera size={18} /> Submit Proof of Tag
+              </button>
+            </>
+          ) : (
+            <div className="text-zinc-400 text-center py-6">No target assigned. Wait for the next week to start.</div>
+          )}
+        </div>
+      )}
+
+      {/* Buttons row */}
+      <div className="grid grid-cols-2 gap-3">
+        <button onClick={() => setView('feed')} className="bg-gradient-to-br from-red-900/40 to-orange-900/30 hover:from-red-900/60 hover:to-orange-900/50 border border-red-800/60 rounded-xl p-4 text-left col-span-2">
+          <div className="flex items-center justify-between">
+            <div>
+              <Film className="text-red-400 mb-1" size={20} />
+              <div className="font-bold">Highlights Feed</div>
+              <div className="text-xs text-zinc-400">Watch every confirmed tag from {school.name}</div>
+            </div>
+            <ChevronRight className="text-zinc-500" size={20} />
+          </div>
+        </button>
+        <button onClick={() => setView('roster')} className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl p-4 text-left">
+          <Users className="text-red-500 mb-1" size={18} />
+          <div className="font-bold text-sm">{teamMode ? 'Teams' : 'Roster'}</div>
+          <div className="text-xs text-zinc-400">
+            {teamMode
+              ? `${aliveTeams.length} team${aliveTeams.length === 1 ? '' : 's'} alive`
+              : `${alive.length} alive / ${school.players.length} total`}
+          </div>
+        </button>
+        <button onClick={() => setView('rules')} className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl p-4 text-left">
+          <BookOpen className="text-red-500 mb-1" size={18} />
+          <div className="font-bold text-sm">Rules & Safe Zones</div>
+          <div className="text-xs text-zinc-400">Where you can't tag</div>
+        </button>
+        {currentUser.isAdmin && (
+          <button onClick={advanceWeek} className="bg-blue-900/30 hover:bg-blue-900/50 border border-blue-700/50 rounded-xl p-4 text-left col-span-2">
+            <RefreshCw className="text-blue-400 mb-1" size={18} />
+            <div className="font-bold text-sm text-blue-200">Advance Week</div>
+            <div className="text-xs text-blue-300/60">Re-shuffle {teamMode ? 'target teams' : 'targets'} (admin)</div>
+          </button>
+        )}
+      </div>
+
+      {/* Recent activity */}
+      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-zinc-800 font-bold text-sm">Recent Activity</div>
+        <div className="divide-y divide-zinc-800 max-h-60 overflow-y-auto">
+          {school.eliminations.length === 0 ? (
+            <div className="px-4 py-6 text-center text-zinc-500 text-sm">No eliminations yet.</div>
+          ) : (
+            [...school.eliminations].reverse().map(e => {
+              const hunter = school.players.find(p => p.id === e.hunterId);
+              const target = school.players.find(p => p.id === e.targetId);
+              const status = e.status === 'approved' ? <span className="text-green-400">✓ confirmed</span>
+                : e.status === 'overturned' ? <span className="text-zinc-500">overturned</span>
+                : e.status === 'voting' ? <span className="text-purple-400">voting</span>
+                : <span className="text-yellow-400">pending</span>;
+              return (
+                <div key={e.id} className="px-4 py-2 text-sm flex items-center justify-between">
+                  <span><span className="font-bold">{hunter?.name}</span> → <span className="font-bold">{target?.name}</span></span>
+                  <span className="text-xs">{status}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EliminatedView({ school, currentUser, openVotes, castVote, setView }) {
+  return (
+    <div className="space-y-6">
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 text-center">
+        <Skull className="text-zinc-500 mx-auto mb-3" size={48} />
+        <h2 className="text-2xl font-bold mb-1">You're out.</h2>
+        <p className="text-zinc-400 text-sm mb-4">Good run. You can still vote on disputes and watch the carnage.</p>
+        <button
+          onClick={() => setView('feed')}
+          className="bg-red-500 hover:bg-red-600 text-white font-bold px-5 py-2 rounded-lg inline-flex items-center gap-2"
+        >
+          <Film size={16} /> Watch the Highlights
+        </button>
+      </div>
+      {openVotes.length > 0 && (
+        <div className="bg-purple-900/20 border border-purple-600/50 rounded-xl p-4">
+          <div className="flex items-center gap-2 font-bold text-purple-300 mb-3"><Vote size={18} /> Active votes</div>
+          <p className="text-xs text-zinc-500 mb-2">Eliminated players don't vote — only alive players resolve disputes.</p>
+        </div>
+      )}
+      <RosterView school={school} currentUser={currentUser} setView={() => {}} embedded />
+    </div>
+  );
+}
+
+function SubmitView({ school, currentUser, setView, submitElimination }) {
+  const teamMode = isTeamMode(school);
+  const myTeam = teamMode ? getTeamForPlayer(school, currentUser.id) : null;
+  const targetTeam = myTeam?.targetTeamId ? school.teams.find(t => t.id === myTeam.targetTeamId) : null;
+  let availableTargets = [];
+
+  if (teamMode) {
+    if (targetTeam) {
+      availableTargets = targetTeam.memberIds
+        .map(id => school.players.find(p => p.id === id))
+        .filter(p => p && p.status === 'alive');
+    }
+  } else {
+    const t = school.players.find(p => p.id === currentUser.targetId);
+    if (t) availableTargets = [t];
+  }
+
+  const [selectedTargetId, setSelectedTargetId] = useState(availableTargets[0]?.id || '');
+  const target = availableTargets.find(p => p.id === selectedTargetId) || availableTargets[0];
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [photoName, setPhotoName] = useState('');
+  const [videoName, setVideoName] = useState('');
+  const [videoThumbnail, setVideoThumbnail] = useState('');
+  const [extractingThumb, setExtractingThumb] = useState(false);
+  const [description, setDescription] = useState('');
+
+  const handlePhoto = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoName(file.name);
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxDim = 600;
+        let { width, height } = img;
+        if (width > height && width > maxDim) {
+          height *= maxDim / width;
+          width = maxDim;
+        } else if (height > maxDim) {
+          width *= maxDim / height;
+          height = maxDim;
+        }
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        setPhotoPreview(canvas.toDataURL('image/jpeg', 0.7));
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleVideo = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setVideoName(file.name);
+    setExtractingThumb(true);
+    const thumb = await extractVideoThumbnail(file);
+    if (thumb) setVideoThumbnail(thumb);
+    setExtractingThumb(false);
+  };
+
+  const canSubmit = photoName && videoName && !extractingThumb && selectedTargetId;
+
+  return (
+    <div className="max-w-md mx-auto">
+      <button onClick={() => setView('dashboard')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+      <h2 className="text-2xl font-bold mb-1">Submit Proof</h2>
+      <p className="text-zinc-400 text-sm mb-4">
+        {teamMode
+          ? <>Tagged a member of <span className="font-bold text-white">{targetTeam?.name || 'the target squad'}</span>? Pick who and upload proof.</>
+          : <>You got <span className="font-bold text-white">{target?.name}</span>? Upload a photo AND a video. Both required.</>}
+      </p>
+
+      <div className="bg-yellow-900/20 border border-yellow-700/40 rounded-lg p-3 mb-6 text-xs text-yellow-200 flex gap-2">
+        <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
+        <span>If the tag happened in a safe zone (school, home, work, etc.), the target can dispute and players will overturn it. <button onClick={() => setView('rules')} className="underline font-bold">See rules</button></span>
+      </div>
+
+      {teamMode && availableTargets.length > 1 && (
+        <Field label="Which player did you tag?">
+          <div className="space-y-2">
+            {availableTargets.map(p => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setSelectedTargetId(p.id)}
+                className={`w-full text-left p-3 rounded-lg border flex items-center gap-3 ${selectedTargetId === p.id ? 'bg-red-500/20 border-red-500' : 'bg-zinc-900 border-zinc-700 hover:border-zinc-600'}`}
+              >
+                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-red-500/40 to-orange-500/40 flex items-center justify-center font-bold">{p.name[0]}</div>
+                <div className="flex-1">
+                  <div className="font-bold text-sm">{p.name}</div>
+                  <div className="text-xs text-zinc-500">{p.email}</div>
+                </div>
+                {selectedTargetId === p.id && <Check size={18} className="text-red-400" />}
+              </button>
+            ))}
+          </div>
+        </Field>
+      )}
+
+      <div className="space-y-4 mt-4">
+        <Field label="Photo of the tag" hint="A clear shot of the tag happening.">
+          <label className="block w-full bg-zinc-900 border-2 border-dashed border-zinc-700 hover:border-red-500 rounded-xl p-6 text-center cursor-pointer transition-colors">
+            <input type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
+            {photoPreview ? (
+              <div>
+                <img src={photoPreview} alt="preview" className="max-h-40 mx-auto rounded mb-2" />
+                <div className="text-xs text-zinc-400">{photoName}</div>
+              </div>
+            ) : (
+              <div className="text-zinc-400">
+                <Camera className="mx-auto mb-2" size={28} />
+                <div className="text-sm">Tap to upload photo</div>
+              </div>
+            )}
+          </label>
+        </Field>
+
+        <Field label="Video evidence" hint="Short clip showing the tag (≤30s ideal).">
+          <label className="block w-full bg-zinc-900 border-2 border-dashed border-zinc-700 hover:border-red-500 rounded-xl p-6 text-center cursor-pointer">
+            <input type="file" accept="video/*" capture="environment" onChange={handleVideo} className="hidden" />
+            {extractingThumb ? (
+              <div className="text-zinc-400">
+                <Film className="mx-auto mb-2 animate-pulse" size={28} />
+                <div className="text-sm">Processing video…</div>
+              </div>
+            ) : videoThumbnail ? (
+              <div>
+                <div className="relative inline-block">
+                  <img src={videoThumbnail} alt="video preview" className="max-h-40 mx-auto rounded mb-2" />
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <div className="w-10 h-10 rounded-full bg-black/70 flex items-center justify-center">
+                      <Play className="text-white ml-0.5" size={18} fill="white" />
+                    </div>
+                  </div>
+                </div>
+                <div className="text-sm text-green-400">{videoName} ✓</div>
+              </div>
+            ) : videoName ? (
+              <div>
+                <Video className="text-green-400 mx-auto mb-2" size={28} />
+                <div className="text-sm text-green-400">{videoName} ✓</div>
+              </div>
+            ) : (
+              <div className="text-zinc-400">
+                <Video className="mx-auto mb-2" size={28} />
+                <div className="text-sm">Tap to upload video</div>
+              </div>
+            )}
+          </label>
+        </Field>
+
+        <Field label="Optional context" hint="Where, when, anything that helps.">
+          <textarea
+            value={description}
+            onChange={e => setDescription(e.target.value)}
+            placeholder="Got him in the school parking lot at 3:15pm…"
+            rows={3}
+            className={inputCls}
+          />
+        </Field>
+
+        <button
+          disabled={!canSubmit}
+          onClick={() => submitElimination({ targetId: selectedTargetId, photoPreview, photoName, videoName, videoThumbnail, description })}
+          className="w-full bg-gradient-to-r from-red-500 to-orange-500 disabled:from-zinc-700 disabled:to-zinc-700 font-bold py-3 rounded-xl flex items-center justify-center gap-2"
+        >
+          <Upload size={18} /> Submit Tag
+        </button>
+        <p className="text-xs text-zinc-500 text-center">Your target reviews. They can confirm or dispute. If disputed, all remaining players vote.</p>
+      </div>
+    </div>
+  );
+}
+
+function RosterView({ school, currentUser, setView, embedded }) {
+  const teamMode = isTeamMode(school);
+
+  if (teamMode) {
+    const teams = [...school.teams].sort((a, b) => {
+      if (a.status === 'alive' && b.status !== 'alive') return -1;
+      if (b.status === 'alive' && a.status !== 'alive') return 1;
+      return 0;
+    });
+    return (
+      <div>
+        {!embedded && (
+          <button onClick={() => setView('dashboard')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+        )}
+        <h2 className="text-2xl font-bold mb-4">Teams</h2>
+        <div className="space-y-3">
+          {teams.map(team => {
+            const color = getTeamColor(team.color);
+            const members = team.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean);
+            const aliveCount = members.filter(p => p.status === 'alive' || p.status === 'winner').length;
+            const isEliminated = team.status === 'eliminated';
+            return (
+              <div key={team.id} className={`bg-zinc-900 border-2 rounded-xl overflow-hidden ${isEliminated ? 'border-zinc-800 opacity-60' : color.border}`}>
+                <div className="px-4 py-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className={`w-10 h-10 rounded-lg ${color.bg} flex items-center justify-center font-black text-white flex-shrink-0`}>
+                      {team.name[0]}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{team.name}</div>
+                      <div className="text-xs text-zinc-500">{aliveCount}/{members.length} alive</div>
+                    </div>
+                  </div>
+                  {isEliminated && (
+                    <span className="text-xs bg-zinc-800 text-zinc-500 px-2 py-1 rounded font-bold">
+                      <Skull size={11} className="inline mr-1" /> Out
+                    </span>
+                  )}
+                  {!isEliminated && aliveCount === members.length && (
+                    <span className="text-xs bg-green-500/20 text-green-400 px-2 py-1 rounded font-bold">Intact</span>
+                  )}
+                </div>
+                <div className="border-t border-zinc-800 divide-y divide-zinc-800">
+                  {members.map(p => (
+                    <div key={p.id} className="px-4 py-2 flex items-center justify-between text-sm">
+                      <div className="flex items-center gap-2">
+                        {p.status === 'winner' ? <Trophy size={14} className="text-yellow-400" />
+                          : p.status === 'eliminated' ? <Skull size={14} className="text-zinc-600" />
+                          : <Target size={14} className="text-green-400" />}
+                        <span className={p.status === 'eliminated' ? 'line-through text-zinc-500' : ''}>
+                          {p.name} {p.id === currentUser?.id && <span className="text-xs text-red-400">(you)</span>}
+                        </span>
+                        {p.isAdmin && <Shield size={11} className="text-blue-400" />}
+                      </div>
+                      <span className="text-xs text-zinc-500 capitalize">{p.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // Solo mode roster
+  const sorted = [...school.players].sort((a, b) => {
+    if (a.status === 'winner') return -1;
+    if (b.status === 'winner') return 1;
+    if (a.status === 'alive' && b.status !== 'alive') return -1;
+    if (b.status === 'alive' && a.status !== 'alive') return 1;
+    return 0;
+  });
+  return (
+    <div>
+      {!embedded && (
+        <button onClick={() => setView('dashboard')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Back</button>
+      )}
+      <h2 className="text-2xl font-bold mb-4">Roster</h2>
+      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl overflow-hidden">
+        {sorted.map(p => (
+          <div key={p.id} className="px-4 py-3 border-b border-zinc-800 last:border-b-0 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold ${
+                p.status === 'winner' ? 'bg-yellow-500/30 text-yellow-300' :
+                p.status === 'eliminated' ? 'bg-zinc-800 text-zinc-500' :
+                'bg-gradient-to-br from-red-500/40 to-orange-500/40'
+              }`}>
+                {p.status === 'winner' ? <Trophy size={18} /> : p.status === 'eliminated' ? <Skull size={18} /> : p.name[0]}
+              </div>
+              <div>
+                <div className="font-bold text-sm flex items-center gap-1">{p.name} {p.id === currentUser?.id && <span className="text-xs text-red-400">(you)</span>}</div>
+                <div className="text-xs text-zinc-500 capitalize">{p.status}{p.eliminatedAt && ` ${timeAgo(p.eliminatedAt)}`}</div>
+              </div>
+            </div>
+            {p.isAdmin && <Shield size={14} className="text-blue-400" />}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const REACTIONS = [
+  { emoji: '🔥', label: 'Fire' },
+  { emoji: '💀', label: 'RIP' },
+  { emoji: '😂', label: 'LOL' },
+  { emoji: '👀', label: 'Sus' },
+];
+
+function FeedView({ school, currentUser, setView, reactToElimination }) {
+  const [weekFilter, setWeekFilter] = useState('all');
+  const [activeMedia, setActiveMedia] = useState(null); // { type, src } for fullscreen view
+
+  const approved = school.eliminations.filter(e => e.status === 'approved');
+  const weeks = [...new Set(approved.map(e => e.week || 1))].sort((a, b) => b - a);
+
+  const filtered = weekFilter === 'all'
+    ? approved
+    : approved.filter(e => (e.week || 1) === Number(weekFilter));
+
+  const sorted = [...filtered].sort((a, b) => (b.resolvedAt || b.submittedAt) - (a.resolvedAt || a.submittedAt));
+
+  return (
+    <div className="max-w-2xl mx-auto">
+      <button onClick={() => setView('dashboard')} className="text-zinc-400 hover:text-white mb-4 flex items-center gap-1 text-sm">
+        <ArrowLeft size={16} /> Back
+      </button>
+
+      <div className="mb-6">
+        <h2 className="text-3xl font-black mb-1 flex items-center gap-2">
+          <Film className="text-red-500" size={26} /> Highlights
+        </h2>
+        <p className="text-zinc-400 text-sm">Every confirmed tag in the {school.name} pool.</p>
+      </div>
+
+      {/* Week filter */}
+      {weeks.length > 1 && (
+        <div className="flex gap-2 overflow-x-auto pb-2 mb-4 -mx-4 px-4">
+          <button
+            onClick={() => setWeekFilter('all')}
+            className={`flex-shrink-0 px-3 py-1.5 rounded-full text-xs font-bold ${weekFilter === 'all' ? 'bg-red-500 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}
+          >
+            All ({approved.length})
+          </button>
+          {weeks.map(w => {
+            const count = approved.filter(e => (e.week || 1) === w).length;
+            return (
+              <button
+                key={w}
+                onClick={() => setWeekFilter(String(w))}
+                className={`flex-shrink-0 px-3 py-1.5 rounded-full text-xs font-bold ${weekFilter === String(w) ? 'bg-red-500 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}
+              >
+                Week {w} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Empty state */}
+      {sorted.length === 0 && (
+        <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-10 text-center">
+          <Crosshair className="text-zinc-700 mx-auto mb-3" size={40} />
+          <div className="font-bold text-zinc-300 mb-1">No tags confirmed yet</div>
+          <div className="text-sm text-zinc-500">
+            {school.gameStatus === 'lobby' ? 'Game hasn\'t started.' :
+             school.eliminations.length > 0 ? 'Some submissions are pending review.' : 'Be the first.'}
+          </div>
+        </div>
+      )}
+
+      {/* Feed cards */}
+      <div className="space-y-4">
+        {sorted.map(elim => {
+          const hunter = school.players.find(p => p.id === elim.hunterId);
+          const target = school.players.find(p => p.id === elim.targetId);
+          const reactions = elim.reactions || {};
+          const myReaction = reactions[currentUser?.id];
+
+          // Tally reactions per emoji
+          const counts = REACTIONS.map(r => ({
+            ...r,
+            count: Object.values(reactions).filter(v => v === r.emoji).length,
+          }));
+
+          return (
+            <div key={elim.id} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+              {/* Header */}
+              <div className="px-4 py-3 flex items-center justify-between border-b border-zinc-800">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-red-500 to-orange-600 flex items-center justify-center font-black flex-shrink-0">
+                    {hunter?.name[0]}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm truncate">
+                      <span className="font-bold">{hunter?.name}</span>
+                      {(() => {
+                        const ht = getTeamForPlayer(school, hunter?.id);
+                        if (!ht) return null;
+                        const c = getTeamColor(ht.color);
+                        return <span className={`text-[10px] ${c.text} font-bold ml-1.5`}>[{ht.name}]</span>;
+                      })()}
+                      <span className="text-zinc-500 mx-1.5">tagged</span>
+                      <span className="font-bold line-through decoration-red-500 decoration-2">{target?.name}</span>
+                      {(() => {
+                        const tt = getTeamForPlayer(school, target?.id);
+                        if (!tt) return null;
+                        const c = getTeamColor(tt.color);
+                        return <span className={`text-[10px] ${c.text} font-bold ml-1.5`}>[{tt.name}]</span>;
+                      })()}
+                    </div>
+                    <div className="text-xs text-zinc-500">{timeAgo(elim.resolvedAt || elim.submittedAt)}</div>
+                  </div>
+                </div>
+                <div className="text-[10px] uppercase tracking-wider font-bold bg-zinc-800 text-zinc-400 px-2 py-1 rounded">
+                  Week {elim.week || 1}
+                </div>
+              </div>
+
+              {/* Photo */}
+              {elim.photoPreview && (
+                <button
+                  onClick={() => setActiveMedia({ type: 'photo', src: elim.photoPreview, caption: `${hunter?.name} → ${target?.name}` })}
+                  className="block w-full bg-black"
+                >
+                  <img src={elim.photoPreview} alt="tag proof" className="w-full max-h-[500px] object-contain" />
+                </button>
+              )}
+
+              {/* Video thumbnail */}
+              {(elim.videoThumbnail || elim.videoName) && (
+                <div className="px-4 py-3 border-t border-zinc-800">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold mb-2 flex items-center gap-1">
+                    <Video size={11} /> Video Evidence
+                  </div>
+                  {elim.videoThumbnail ? (
+                    <button
+                      onClick={() => setActiveMedia({ type: 'video', src: elim.videoThumbnail, name: elim.videoName, caption: `${hunter?.name} → ${target?.name}` })}
+                      className="relative block w-full rounded-lg overflow-hidden bg-black group"
+                    >
+                      <img src={elim.videoThumbnail} alt="video thumbnail" className="w-full max-h-64 object-contain" />
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/50 transition">
+                        <div className="w-14 h-14 rounded-full bg-white/95 flex items-center justify-center shadow-lg">
+                          <Play className="text-black ml-1" size={24} fill="black" />
+                        </div>
+                      </div>
+                      <div className="absolute bottom-2 left-2 right-2 text-xs text-white/80 truncate text-left">{elim.videoName}</div>
+                    </button>
+                  ) : (
+                    <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-4 flex items-center gap-2 text-sm text-zinc-400">
+                      <Film size={16} /> {elim.videoName}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Caption */}
+              {elim.description && (
+                <div className="px-4 py-2 text-sm text-zinc-300 italic">"{elim.description}"</div>
+              )}
+
+              {/* Reactions */}
+              <div className="px-4 py-3 border-t border-zinc-800 flex items-center gap-1.5 flex-wrap">
+                {counts.map(({ emoji, count, label }) => {
+                  const active = myReaction === emoji;
+                  return (
+                    <button
+                      key={emoji}
+                      onClick={() => reactToElimination(elim.id, emoji)}
+                      className={`px-2.5 py-1 rounded-full text-sm flex items-center gap-1 transition border ${
+                        active
+                          ? 'bg-red-500/20 border-red-500/60 text-white'
+                          : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:bg-zinc-700'
+                      }`}
+                      title={label}
+                    >
+                      <span>{emoji}</span>
+                      {count > 0 && <span className="text-xs font-bold">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Media lightbox */}
+      {activeMedia && (
+        <div
+          className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4"
+          onClick={() => setActiveMedia(null)}
+        >
+          <button className="absolute top-4 right-4 text-white" onClick={() => setActiveMedia(null)}>
+            <X size={28} />
+          </button>
+          {activeMedia.type === 'photo' ? (
+            <img src={activeMedia.src} alt="full view" className="max-w-full max-h-[80vh] object-contain rounded-lg" />
+          ) : (
+            <div className="relative max-w-full" onClick={e => e.stopPropagation()}>
+              <img src={activeMedia.src} alt="video preview" className="max-w-full max-h-[70vh] object-contain rounded-lg" />
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <div className="w-20 h-20 rounded-full bg-white/95 flex items-center justify-center shadow-2xl">
+                  <Play className="text-black ml-1.5" size={36} fill="black" />
+                </div>
+              </div>
+              <div className="absolute bottom-3 left-3 right-3 bg-black/70 rounded px-3 py-2">
+                <div className="text-white text-sm font-bold">{activeMedia.name}</div>
+                <div className="text-zinc-400 text-xs mt-0.5">Demo: real videos play here. Backend would stream the uploaded file.</div>
+              </div>
+            </div>
+          )}
+          {activeMedia.caption && (
+            <div className="text-white mt-3 text-sm">{activeMedia.caption}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GameOverView({ school, currentUser }) {
+  const teamMode = isTeamMode(school) && school.winnerType === 'team';
+  const winnerTeam = teamMode ? school.teams.find(t => t.id === school.winnerId) : null;
+  const winnerTeamMembers = winnerTeam ? winnerTeam.memberIds.map(id => school.players.find(p => p.id === id)).filter(Boolean) : [];
+  const soloWinner = !teamMode ? school.players.find(p => p.id === school.winnerId) : null;
+
+  const total = school.players.length * school.entryFee;
+  const fee = total * FEE_PERCENT;
+  const payout = total - fee;
+  const perPersonPayout = teamMode && winnerTeamMembers.length > 0 ? payout / winnerTeamMembers.length : payout;
+
+  const isWinner = teamMode
+    ? winnerTeam?.memberIds.includes(currentUser?.id)
+    : soloWinner?.id === currentUser?.id;
+
+  const winnerColor = teamMode && winnerTeam ? getTeamColor(winnerTeam.color) : null;
+
+  return (
+    <div className="text-center pt-8">
+      <div className={`inline-flex w-24 h-24 rounded-full ${teamMode ? `bg-gradient-to-br ${winnerColor.grad}` : 'bg-gradient-to-br from-yellow-400 to-orange-500'} items-center justify-center mb-4 shadow-2xl shadow-yellow-500/30`}>
+        <Trophy className="text-white" size={48} />
+      </div>
+      <h2 className="text-4xl font-black mb-2">{isWinner ? 'You Won!' : 'Game Over'}</h2>
+      {teamMode ? (
+        <>
+          <p className="text-xl text-zinc-300 mb-2">🏆 <span className={winnerColor.text}>{winnerTeam?.name}</span> takes the pool</p>
+          <div className="flex flex-wrap justify-center gap-1.5 mb-4">
+            {winnerTeamMembers.map(m => (
+              <span key={m.id} className={`text-xs ${winnerColor.bgSoft} ${winnerColor.text} px-2 py-1 rounded font-bold`}>{m.name}</span>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="text-xl text-zinc-300 mb-2">🏆 {soloWinner?.name} takes the pool</p>
+      )}
+      <p className="text-zinc-400 mb-8">{school.name} Senior Assassin · Week {school.currentWeek}</p>
+
+      <div className="max-w-md mx-auto bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-3">
+        <div className="flex justify-between"><span className="text-zinc-400">Total pool:</span><span className="font-bold">{fmt(total)}</span></div>
+        <div className="flex justify-between"><span className="text-zinc-400">Platform fee ({(FEE_PERCENT * 100).toFixed(0)}%):</span><span className="text-zinc-300">−{fmt(fee)}</span></div>
+        <div className="border-t border-zinc-700 pt-3 flex justify-between text-lg">
+          <span className="font-bold">{teamMode ? 'Team payout:' : 'Winner payout:'}</span>
+          <span className="font-black text-yellow-400">{fmt(payout)}</span>
+        </div>
+        {teamMode && winnerTeamMembers.length > 1 && (
+          <div className="flex justify-between text-sm pt-1">
+            <span className="text-zinc-400">Per teammate ({winnerTeamMembers.length}):</span>
+            <span className="font-bold text-yellow-400">{fmt(perPersonPayout)}</span>
+          </div>
+        )}
+        <div className="text-xs text-zinc-500 pt-2">
+          → Sent automatically to each {teamMode ? 'teammate\'s' : 'winner\'s'} chosen payment method
+        </div>
+      </div>
+
+      {isWinner && (
+        <div className="mt-6 max-w-md mx-auto bg-green-900/20 border border-green-700/50 rounded-xl p-4 text-sm text-green-200">
+          <Sparkles className="mx-auto mb-2" size={20} />
+          {teamMode
+            ? `Your share of ${fmt(perPersonPayout)} sent to your ${currentUser.paymentMethod}. Should land within 1–2 business days.`
+            : `Payout sent automatically to your ${soloWinner?.paymentMethod}. Should land within 1–2 business days.`}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// =================== RULES ===================
+
+// Icon names map to lucide components so rules can be serialized to storage
+const ICON_MAP = {
+  School, Home, Church, GraduationCap, Trophy, Bus, Briefcase,
+  Shield, Target, Crosshair, Flame, AlertCircle, Users, Calendar,
+  Award, Sparkles, Vote, Camera, Video, Eye, Zap, BookOpen, Clock,
+  DollarSign, Skull,
+};
+const ICON_NAMES = Object.keys(ICON_MAP);
+
+const COLOR_OPTIONS = ['red', 'blue', 'purple', 'amber', 'green', 'cyan', 'orange', 'pink'];
+
+const COLOR_MAP = {
+  red: 'bg-red-500/10 border-red-500/30 text-red-300',
+  blue: 'bg-blue-500/10 border-blue-500/30 text-blue-300',
+  purple: 'bg-purple-500/10 border-purple-500/30 text-purple-300',
+  amber: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+  green: 'bg-green-500/10 border-green-500/30 text-green-300',
+  cyan: 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300',
+  orange: 'bg-orange-500/10 border-orange-500/30 text-orange-300',
+  pink: 'bg-pink-500/10 border-pink-500/30 text-pink-300',
+};
+
+const COLOR_DOT = {
+  red: 'bg-red-500',
+  blue: 'bg-blue-500',
+  purple: 'bg-purple-500',
+  amber: 'bg-amber-500',
+  green: 'bg-green-500',
+  cyan: 'bg-cyan-500',
+  orange: 'bg-orange-500',
+  pink: 'bg-pink-500',
+};
+
+const DEFAULT_SAFE_ZONES = [
+  { id: 'school', icon: 'School', color: 'red', title: 'School Grounds', detail: 'No tags anywhere on school property. Parking lots, sidewalks adjacent to school — off-limits.', enabled: true, builtin: true },
+  { id: 'homes', icon: 'Home', color: 'blue', title: 'Inside Homes', detail: 'Inside a house is fully safe. Lawns, backyards, and garages are also off-limits — except an open garage door counts as fair game.', enabled: true, builtin: true },
+  { id: 'religious', icon: 'Church', color: 'purple', title: 'Religious Events', detail: 'Church, temple, mosque, services, weddings, funerals — all protected. No exceptions.', enabled: true, builtin: true },
+  { id: 'school-events', icon: 'GraduationCap', color: 'amber', title: 'School Events', detail: 'Any official school event. Dances, ceremonies, club meetings, fundraisers. If the school is hosting it, it\'s safe.', enabled: true, builtin: true },
+  { id: 'sports', icon: 'Trophy', color: 'green', title: 'Practices, Games & Meets', detail: 'If your target is participating — playing, competing, practicing — they\'re safe. Spectators are fair game.', enabled: true, builtin: true },
+  { id: 'travel', icon: 'Bus', color: 'cyan', title: 'Traveling With School', detail: 'Any time your target is on a school-organized trip or transportation, they\'re protected. Bus rides, away games, field trips.', enabled: true, builtin: true },
+  { id: 'work', icon: 'Briefcase', color: 'orange', title: 'At Work', detail: 'If your target is clocked in, they\'re safe. Off the clock — even still in uniform at the workplace — they\'re fair game.', enabled: true, builtin: true },
+];
+
+const DEFAULT_RULES = {
+  safeZones: DEFAULT_SAFE_ZONES,
+  weapons: '',
+  spirit: 'This is a senior tradition, not a war. Use water guns or whatever the pool agreed on. No trespassing, no driving while pursuing, no harassment, no anything that gets cops called or scares people. If a player or family member asks you to leave, you leave. Bad sportsmanship gets you removed by admin vote.',
+};
+
+const getRules = (school) => school?.rules || DEFAULT_RULES;
+
+function RulesView({ setView, school, currentUser }) {
+  const rules = getRules(school);
+  const isAdmin = currentUser?.isAdmin;
+  const enabledZones = rules.safeZones.filter(z => z.enabled);
+  const backTarget = school ? 'dashboard' : 'landing';
+
+  return (
+    <div className="max-w-2xl mx-auto">
+      <div className="flex items-center justify-between mb-4">
+        <button onClick={() => setView(backTarget)} className="text-zinc-400 hover:text-white flex items-center gap-1 text-sm">
+          <ArrowLeft size={16} /> Back
+        </button>
+        {isAdmin && (
+          <button
+            onClick={() => setView('edit-rules')}
+            className="text-xs bg-blue-900/30 hover:bg-blue-900/50 border border-blue-700/50 text-blue-200 font-bold px-3 py-1.5 rounded-lg flex items-center gap-1"
+          >
+            <Shield size={12} /> Edit Rules
+          </button>
+        )}
+      </div>
+
+      <div className="text-center mb-8">
+        <div className="inline-flex w-14 h-14 rounded-2xl bg-gradient-to-br from-red-500 to-orange-600 items-center justify-center mb-3 shadow-lg shadow-red-500/30">
+          <Shield className="text-white" size={28} />
+        </div>
+        <h2 className="text-3xl font-black mb-2">Rules of the Hunt</h2>
+        {school && <p className="text-zinc-500 text-sm">{school.name}</p>}
+        <p className="text-zinc-400 text-sm max-w-md mx-auto mt-2">
+          Tags inside any safe zone can be disputed and overturned by a vote of the remaining players.
+        </p>
+      </div>
+
+      {/* How it works */}
+      <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 mb-6">
+        <div className="font-bold mb-3 flex items-center gap-2 text-red-400">
+          <Flame size={16} /> How the Game Runs
+        </div>
+        <ol className="space-y-2 text-sm text-zinc-300">
+          {(isTeamMode(school) ? [
+            `Every Sunday at midnight, each surviving team is assigned a new target team.`,
+            `Each team has up to ${school?.teamSize || 5} members. A team is out only when every member is tagged.`,
+            'You have from Monday through end-of-day Saturday to wipe out your target team.',
+            'A successful tag requires a photo AND a video uploaded as proof.',
+            'Your target reviews — they either confirm or dispute.',
+            'A dispute triggers an automatic vote among all remaining players. Majority decides.',
+            'When the target team is fully wiped, your team inherits their target team. Last team standing splits the pool.',
+          ] : [
+            'Every Sunday at midnight, fresh targets are assigned to all surviving players.',
+            'You have from Monday through end-of-day Saturday to tag your target.',
+            'A successful tag requires a photo AND a video uploaded as proof.',
+            'Your target reviews — they either confirm or dispute.',
+            'A dispute triggers an automatic vote among all remaining players. Majority decides.',
+            'When you tag your target, you inherit their target. Last player alive takes the pool.',
+          ]).map((text, i) => (
+            <li key={i} className="flex gap-3">
+              <span className="w-5 h-5 rounded-full bg-red-500/20 text-red-400 text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">{i + 1}</span>
+              <span>{text}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {/* Equipment (optional - only shown if admin set it) */}
+      {rules.weapons && rules.weapons.trim() && (
+        <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 mb-6">
+          <div className="font-bold mb-2 flex items-center gap-2 text-amber-400">
+            <Crosshair size={16} /> Allowed Equipment
+          </div>
+          <p className="text-sm text-zinc-300 whitespace-pre-wrap">{rules.weapons}</p>
+        </div>
+      )}
+
+      {/* Safe zones */}
+      <div className="mb-6">
+        <h3 className="font-black text-xl mb-1 flex items-center gap-2">
+          <Shield className="text-green-400" size={20} /> Safe Zones
+        </h3>
+        <p className="text-zinc-400 text-sm mb-4">Your target cannot be tagged in any of these situations.</p>
+
+        {enabledZones.length === 0 ? (
+          <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-6 text-center text-zinc-500 text-sm">
+            No safe zones — anywhere is fair game.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {enabledZones.map((zone) => {
+              const Icon = ICON_MAP[zone.icon] || Shield;
+              const colorCls = COLOR_MAP[zone.color] || COLOR_MAP.red;
+              return (
+                <div key={zone.id} className={`border rounded-xl p-4 ${colorCls}`}>
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-black/30 flex items-center justify-center flex-shrink-0">
+                      <Icon size={20} />
+                    </div>
+                    <div className="flex-1">
+                      <div className="font-bold mb-1">{zone.title}</div>
+                      <div className="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap">{zone.detail}</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Disputes */}
+      <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 mb-6">
+        <div className="font-bold mb-3 flex items-center gap-2 text-purple-400">
+          <Vote size={16} /> When There's a Dispute
+        </div>
+        <p className="text-sm text-zinc-300 mb-3">
+          If the target claims the tag was in a safe zone (or otherwise invalid), they hit Dispute. That opens a vote to every remaining alive player.
+        </p>
+        <ul className="space-y-2 text-sm text-zinc-300">
+          <li className="flex gap-2"><Check size={16} className="text-green-400 flex-shrink-0 mt-0.5" /> Players see the photo, video, and context.</li>
+          <li className="flex gap-2"><Check size={16} className="text-green-400 flex-shrink-0 mt-0.5" /> Majority rules. Tie goes to the target — benefit of the doubt.</li>
+          <li className="flex gap-2"><Check size={16} className="text-green-400 flex-shrink-0 mt-0.5" /> The hunter and target don't vote on their own dispute.</li>
+        </ul>
+      </div>
+
+      {/* Spirit of the game */}
+      {rules.spirit && rules.spirit.trim() && (
+        <div className="bg-gradient-to-br from-red-900/20 to-orange-900/20 border border-red-800/40 rounded-2xl p-5 mb-8">
+          <div className="font-bold mb-2 flex items-center gap-2">
+            <Sparkles className="text-orange-400" size={16} /> Spirit of the Game
+          </div>
+          <p className="text-sm text-zinc-300 whitespace-pre-wrap">{rules.spirit}</p>
+        </div>
+      )}
+
+      <button onClick={() => setView(backTarget)} className="w-full bg-zinc-800 hover:bg-zinc-700 font-bold py-3 rounded-xl">
+        Got it
+      </button>
+    </div>
+  );
+}
+
+function EditRulesView({ setView, school, updateRules }) {
+  const [draft, setDraft] = useState(() => {
+    const r = getRules(school);
+    return {
+      safeZones: r.safeZones.map(z => ({ ...z })),
+      weapons: r.weapons || '',
+      spirit: r.spirit || '',
+    };
+  });
+  const [expandedZone, setExpandedZone] = useState(null);
+
+  const updateZone = (id, patch) => {
+    setDraft(d => ({ ...d, safeZones: d.safeZones.map(z => z.id === id ? { ...z, ...patch } : z) }));
+  };
+
+  const addZone = () => {
+    const id = `custom-${newId()}`;
+    setDraft(d => ({
+      ...d,
+      safeZones: [...d.safeZones, {
+        id, icon: 'Shield', color: 'pink', title: 'New Safe Zone', detail: 'Describe when your target cannot be tagged.', enabled: true, builtin: false,
+      }]
+    }));
+    setExpandedZone(id);
+  };
+
+  const deleteZone = (id) => {
+    setDraft(d => ({ ...d, safeZones: d.safeZones.filter(z => z.id !== id) }));
+    if (expandedZone === id) setExpandedZone(null);
+  };
+
+  const moveZone = (id, direction) => {
+    setDraft(d => {
+      const idx = d.safeZones.findIndex(z => z.id === id);
+      const newIdx = idx + direction;
+      if (idx === -1 || newIdx < 0 || newIdx >= d.safeZones.length) return d;
+      const next = [...d.safeZones];
+      [next[idx], next[newIdx]] = [next[newIdx], next[idx]];
+      return { ...d, safeZones: next };
+    });
+  };
+
+  const resetDefaults = () => {
+    setDraft({
+      safeZones: DEFAULT_SAFE_ZONES.map(z => ({ ...z })),
+      weapons: '',
+      spirit: DEFAULT_RULES.spirit,
+    });
+    setExpandedZone(null);
+  };
+
+  const save = () => updateRules(draft);
+
+  return (
+    <div className="max-w-2xl mx-auto">
+      <div className="flex items-center justify-between mb-4">
+        <button onClick={() => setView('rules')} className="text-zinc-400 hover:text-white flex items-center gap-1 text-sm">
+          <ArrowLeft size={16} /> Cancel
+        </button>
+        <button onClick={save} className="bg-gradient-to-r from-red-500 to-orange-500 hover:from-red-600 hover:to-orange-600 text-white font-bold px-4 py-2 rounded-lg text-sm flex items-center gap-1">
+          <Check size={14} /> Save Changes
+        </button>
+      </div>
+
+      <div className="mb-6">
+        <h2 className="text-3xl font-black mb-1">Edit Rules</h2>
+        <p className="text-zinc-400 text-sm">Changes apply to everyone in <span className="text-white font-bold">{school.name}</span> immediately.</p>
+      </div>
+
+      {/* Safe Zones Editor */}
+      <div className="mb-6">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-black text-lg flex items-center gap-2">
+            <Shield className="text-green-400" size={18} /> Safe Zones
+          </h3>
+          <button onClick={resetDefaults} className="text-xs text-zinc-500 hover:text-zinc-300 flex items-center gap-1">
+            <RefreshCw size={12} /> Reset to defaults
+          </button>
+        </div>
+        <p className="text-xs text-zinc-500 mb-3">Toggle, edit, reorder, or add your own. Disabled zones are hidden from players.</p>
+
+        <div className="space-y-2 mb-3">
+          {draft.safeZones.map((zone, idx) => {
+            const Icon = ICON_MAP[zone.icon] || Shield;
+            const expanded = expandedZone === zone.id;
+            return (
+              <div key={zone.id} className={`bg-zinc-900 border rounded-xl overflow-hidden ${zone.enabled ? 'border-zinc-700' : 'border-zinc-800 opacity-60'}`}>
+                {/* Collapsed row */}
+                <div className="flex items-center gap-2 p-3">
+                  <button onClick={() => updateZone(zone.id, { enabled: !zone.enabled })} className="flex-shrink-0" title={zone.enabled ? 'Disable' : 'Enable'}>
+                    <div className={`w-10 h-6 rounded-full transition-colors relative ${zone.enabled ? 'bg-green-600' : 'bg-zinc-700'}`}>
+                      <div className={`w-5 h-5 rounded-full bg-white absolute top-0.5 transition-transform ${zone.enabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                    </div>
+                  </button>
+                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${COLOR_MAP[zone.color]}`}>
+                    <Icon size={16} />
+                  </div>
+                  <button onClick={() => setExpandedZone(expanded ? null : zone.id)} className="flex-1 text-left min-w-0">
+                    <div className="font-bold text-sm truncate">{zone.title}</div>
+                    <div className="text-xs text-zinc-500 truncate">{zone.detail}</div>
+                  </button>
+                  <div className="flex flex-col gap-0.5 flex-shrink-0">
+                    <button onClick={() => moveZone(zone.id, -1)} disabled={idx === 0} className="text-zinc-500 hover:text-white disabled:opacity-30 text-xs">▲</button>
+                    <button onClick={() => moveZone(zone.id, 1)} disabled={idx === draft.safeZones.length - 1} className="text-zinc-500 hover:text-white disabled:opacity-30 text-xs">▼</button>
+                  </div>
+                </div>
+
+                {/* Expanded editor */}
+                {expanded && (
+                  <div className="border-t border-zinc-800 p-3 space-y-3 bg-zinc-950/50">
+                    <div>
+                      <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Title</label>
+                      <input
+                        value={zone.title}
+                        onChange={e => updateZone(zone.id, { title: e.target.value })}
+                        className="w-full bg-zinc-900 border border-zinc-700 focus:border-red-500 outline-none rounded px-2 py-1.5 text-sm mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Detail</label>
+                      <textarea
+                        value={zone.detail}
+                        onChange={e => updateZone(zone.id, { detail: e.target.value })}
+                        rows={3}
+                        className="w-full bg-zinc-900 border border-zinc-700 focus:border-red-500 outline-none rounded px-2 py-1.5 text-sm mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Icon</label>
+                      <div className="grid grid-cols-8 gap-1 mt-1">
+                        {ICON_NAMES.map(name => {
+                          const I = ICON_MAP[name];
+                          const active = zone.icon === name;
+                          return (
+                            <button
+                              key={name}
+                              onClick={() => updateZone(zone.id, { icon: name })}
+                              className={`p-2 rounded ${active ? 'bg-red-500/30 border border-red-500' : 'bg-zinc-800 hover:bg-zinc-700 border border-transparent'}`}
+                              title={name}
+                            >
+                              <I size={14} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Color</label>
+                      <div className="flex gap-1.5 mt-1">
+                        {COLOR_OPTIONS.map(c => (
+                          <button
+                            key={c}
+                            onClick={() => updateZone(zone.id, { color: c })}
+                            className={`w-7 h-7 rounded-full ${COLOR_DOT[c]} ${zone.color === c ? 'ring-2 ring-white ring-offset-2 ring-offset-zinc-950' : ''}`}
+                            title={c}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    {!zone.builtin && (
+                      <button onClick={() => deleteZone(zone.id)} className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1">
+                        <X size={12} /> Delete this zone
+                      </button>
+                    )}
+                    {zone.builtin && (
+                      <p className="text-xs text-zinc-600">Built-in zone — disable instead of deleting.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <button onClick={addZone} className="w-full bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 rounded-xl py-3 font-bold text-sm flex items-center justify-center gap-2">
+          <Plus size={16} /> Add Custom Safe Zone
+        </button>
+      </div>
+
+      {/* Equipment */}
+      <div className="mb-6">
+        <h3 className="font-black text-lg mb-1 flex items-center gap-2">
+          <Crosshair className="text-amber-400" size={18} /> Allowed Equipment
+        </h3>
+        <p className="text-xs text-zinc-500 mb-2">Optional. What players are allowed (or banned) from using. Leave blank to hide this section.</p>
+        <textarea
+          value={draft.weapons}
+          onChange={e => setDraft(d => ({ ...d, weapons: e.target.value }))}
+          placeholder="e.g. Water guns only. No water balloons, no Super Soakers larger than 1L. No squirting in face."
+          rows={4}
+          className="w-full bg-zinc-900 border border-zinc-700 focus:border-red-500 outline-none rounded-lg px-3 py-2 text-sm"
+        />
+      </div>
+
+      {/* Spirit */}
+      <div className="mb-6">
+        <h3 className="font-black text-lg mb-1 flex items-center gap-2">
+          <Sparkles className="text-orange-400" size={18} /> Spirit of the Game
+        </h3>
+        <p className="text-xs text-zinc-500 mb-2">Sportsmanship guidelines and house rules.</p>
+        <textarea
+          value={draft.spirit}
+          onChange={e => setDraft(d => ({ ...d, spirit: e.target.value }))}
+          rows={6}
+          className="w-full bg-zinc-900 border border-zinc-700 focus:border-red-500 outline-none rounded-lg px-3 py-2 text-sm"
+        />
+      </div>
+
+      <div className="flex gap-2 mb-8">
+        <button onClick={() => setView('rules')} className="flex-1 bg-zinc-800 hover:bg-zinc-700 font-bold py-3 rounded-xl">Cancel</button>
+        <button onClick={save} className="flex-1 bg-gradient-to-r from-red-500 to-orange-500 hover:from-red-600 hover:to-orange-600 font-bold py-3 rounded-xl flex items-center justify-center gap-2">
+          <Check size={16} /> Save Rules
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// =================== SHARED COMPONENTS ===================
+
+const inputCls = "w-full bg-zinc-900 border border-zinc-700 focus:border-red-500 outline-none rounded-lg px-3 py-2 text-white placeholder-zinc-600";
+
+function Field({ label, hint, children }) {
+  return (
+    <div>
+      <label className="block text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1">{label}</label>
+      {children}
+      {hint && <p className="text-xs text-zinc-500 mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+function Stat({ label, value, icon: Icon, hint, small }) {
+  return (
+    <div className={`bg-zinc-900/60 border border-zinc-800 rounded-xl ${small ? 'p-3' : 'p-4'}`}>
+      {Icon && <Icon className="text-red-500 mb-1" size={small ? 14 : 18} />}
+      <div className={`font-black ${small ? 'text-lg' : 'text-2xl'}`}>{value}</div>
+      <div className="text-xs text-zinc-400">{label}</div>
+      {hint && <div className="text-[10px] text-zinc-500 mt-0.5">{hint}</div>}
+    </div>
+  );
+}
+
+function PaymentSection({ data, update, entryFee }) {
+  const methods = [
+    { id: 'venmo', label: 'Venmo', icon: Smartphone, placeholder: '@your-venmo' },
+    { id: 'zelle', label: 'Zelle', icon: Zap, placeholder: 'phone or email' },
+    { id: 'debit', label: 'Debit', icon: CreditCard, placeholder: '•••• •••• •••• ••••' },
+  ];
+  return (
+    <div>
+      <label className="block text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">Payment Method</label>
+      <div className="grid grid-cols-3 gap-2 mb-3">
+        {methods.map(m => {
+          const Icon = m.icon;
+          const active = data.paymentMethod === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => update('paymentMethod', m.id)}
+              className={`p-3 rounded-lg border text-sm font-bold flex flex-col items-center gap-1 ${active ? 'bg-red-500/20 border-red-500 text-white' : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-600'}`}
+            >
+              <Icon size={18} /> {m.label}
+            </button>
+          );
+        })}
+      </div>
+      <input
+        value={data.paymentHandle}
+        onChange={e => update('paymentHandle', e.target.value)}
+        placeholder={methods.find(m => m.id === data.paymentMethod)?.placeholder}
+        className={inputCls}
+      />
+      <p className="text-xs text-zinc-500 mt-2">This is how the platform sends you your winnings if you take the pool.</p>
+    </div>
+  );
+}
+
+    // === BOOTSTRAP ===
+    const rootEl = document.getElementById('root');
+    rootEl.innerHTML = '';
+    createRoot(rootEl).render(<SeniorAssassinApp />);
+  </script>
+</body>
+</html>
